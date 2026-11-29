@@ -35,7 +35,7 @@ When seeking advice on social media, opinions are often scattered across long co
 
 ---
 
-## Backend (`server/`)
+## Backend (`src/server/`)
 
 Express + TypeScript REST API, PostgreSQL 16 via Prisma ORM.
 
@@ -43,7 +43,7 @@ Express + TypeScript REST API, PostgreSQL 16 via Prisma ORM.
 
 ```bash
 docker compose up -d                 # db on :5432, db-test on :5433
-cd server
+cd src/server
 npm install
 cp .env.example .env                 # then set a long random JWT_SECRET
 cp .env.test.example .env.test
@@ -72,7 +72,7 @@ Vote errors: `409 ALREADY_VOTED`, `409 POLL_CLOSED`, `400 INVALID_OPTION`, `404 
 - `votes` has `UNIQUE (poll_id, user_id)`: PostgreSQL itself rejects a second vote by the same user.
 - `votes (option_id, poll_id)` is a composite foreign key to `poll_options (id, poll_id)`, so a vote can only point to an option of the same poll.
 - Vote insert + `vote_count = vote_count + 1` run in one `prisma.$transaction`; the poll row is locked `FOR SHARE` and checked against the database clock, so votes racing with closure are either fully counted or rejected.
-- `CHECK (vote_count >= 0)` and other CHECK constraints are in `server/prisma/migrations/*_init/migration.sql`.
+- `CHECK (vote_count >= 0)` and other CHECK constraints are in `src/server/prisma/migrations/*_init/migration.sql`.
 
 ### JWT contract (for the Auth module)
 
