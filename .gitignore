@@ -11,3 +11,15 @@ desktop.ini
 # IDE
 .vscode/
 .idea/
+
+# Node / build
+node_modules/
+dist/
+coverage/
+*.log
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+!.env.test.example
