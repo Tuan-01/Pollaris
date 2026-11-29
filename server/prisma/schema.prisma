@@ -1,0 +1,127 @@
+// Pollaris — persistence model (PostgreSQL 16, Prisma ORM)
+// Scope of this iteration: users (minimal), polls, poll_options, votes.
+// Integrity rules enforced by the database itself (see also migration.sql CHECKs):
+//   I01  one vote per (poll, user)            -> UNIQUE (poll_id, user_id)
+//   I01  the chosen option belongs to the poll -> FK (option_id, poll_id) -> poll_options(id, poll_id)
+//        tallies never negative                 -> CHECK (vote_count >= 0)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Stored account roles only. "Guest" = no account; "poll creator" = any USER who owns a poll.
+enum Role {
+  USER
+  ADMIN
+}
+
+/// Single shared category list — frontend, seed data and docs must use these values.
+enum PollCategory {
+  TECHNOLOGY
+  TRAVEL
+  FOOD
+  ENTERTAINMENT
+  SPORTS
+  LIFESTYLE
+  COMMUNITY
+  GENERAL
+}
+
+enum PollVisibility {
+  PUBLIC
+  UNLISTED
+}
+
+/// When non-creators may see vote totals (Vision F06 / UC03 A4).
+enum ResultPolicy {
+  ALWAYS
+  AFTER_VOTE
+  AFTER_CLOSE
+}
+
+enum PollStatus {
+  ACTIVE
+  CLOSED
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  username     String   @unique @db.VarChar(50)
+  email        String   @unique @db.VarChar(100)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  role         Role     @default(USER)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  polls Poll[]
+  votes Vote[]
+
+  @@map("users")
+}
+
+model Poll {
+  id           String         @id @default(uuid()) @db.Uuid
+  creatorId    String         @map("creator_id") @db.Uuid
+  title        String         @db.VarChar(250)
+  description  String?        @db.Text
+  category     PollCategory   @default(GENERAL)
+  visibility   PollVisibility @default(PUBLIC)
+  resultPolicy ResultPolicy   @default(ALWAYS) @map("result_policy")
+  status       PollStatus     @default(ACTIVE)
+  deadline     DateTime       @db.Timestamptz(6)
+  /// UC11 — final decision recorded by the creator (may differ from the vote leader).
+  finalOptionId String?       @map("final_option_id") @db.Uuid
+  finalReason   String?       @map("final_reason") @db.VarChar(500)
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  creator     User         @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  options     PollOption[] @relation("PollOptions")
+  finalOption PollOption?  @relation("PollFinalOption", fields: [finalOptionId], references: [id], onDelete: SetNull)
+  votes       Vote[]
+
+  @@index([status, visibility, createdAt])
+  @@index([category])
+  @@index([creatorId])
+  @@map("polls")
+}
+
+model PollOption {
+  id        String @id @default(uuid()) @db.Uuid
+  pollId    String @map("poll_id") @db.Uuid
+  text      String @db.VarChar(200)
+  order     Int    @map("option_order")
+  /// Cached tally. Only ever changed inside the voting transaction (atomic UPDATE ... + 1).
+  voteCount Int    @default(0) @map("vote_count")
+
+  poll         Poll   @relation("PollOptions", fields: [pollId], references: [id], onDelete: Cascade)
+  finalForPoll Poll[] @relation("PollFinalOption")
+  votes        Vote[]
+
+  @@unique([pollId, order])
+  /// Target of the composite FK from votes — guarantees option/poll consistency.
+  @@unique([id, pollId])
+  @@map("poll_options")
+}
+
+model Vote {
+  id        String   @id @default(uuid()) @db.Uuid
+  pollId    String   @map("poll_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  optionId  String   @map("option_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  poll   Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  option PollOption @relation(fields: [optionId, pollId], references: [id, pollId], onDelete: Cascade)
+
+  /// NFR-06: at most one vote per user per poll, enforced by PostgreSQL.
+  @@unique([pollId, userId])
+  @@index([optionId])
+  @@map("votes")
+}
