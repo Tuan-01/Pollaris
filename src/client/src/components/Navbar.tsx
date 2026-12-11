@@ -1,23 +1,23 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { Plus, Search, LogOut, UserCircle2, CheckCircle2 } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { Plus, LogOut, UserCircle2, ShieldAlert } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { NotificationBell } from '@/components/notifications/NotificationBell';
 
 export function Navbar() {
   const pathname = usePathname();
-  const router = useRouter();
-  const { user, openAuthModal, signOut } = useAuth();
-  const [pollIdInput, setPollIdInput] = useState('');
+  const { user, signOut } = useAuth();
 
-  const handleOpenById = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = pollIdInput.trim();
-    if (!cleaned) return;
-    router.push(`/polls/${encodeURIComponent(cleaned)}`);
-    setPollIdInput('');
+  const navLinkClass = (href: string) => {
+    const isActive = href === '/' ? pathname === '/' : pathname.startsWith(href);
+    return `rounded-lg px-3 py-2 text-sm font-medium transition ${
+      isActive
+        ? 'bg-blue-50 text-blue-700'
+        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+    }`;
   };
 
   return (
@@ -32,43 +32,28 @@ export function Navbar() {
           </Link>
 
           <nav className="hidden items-center gap-1 md:flex">
-            <Link
-              href="/"
-              className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                pathname === '/'
-                  ? 'bg-blue-50 text-blue-700'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
+            <Link href="/" className={navLinkClass('/')}>
+              Home
+            </Link>
+            <Link href="/explore" className={navLinkClass('/explore')}>
               Explore
             </Link>
-            <Link
-              href="/create"
-              className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                pathname === '/create'
-                  ? 'bg-blue-50 text-blue-700'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              Create Poll
+            <Link href="/my-polls" className={navLinkClass('/my-polls')}>
+              My Polls
             </Link>
+            <Link href="/create" className={navLinkClass('/create')}>
+              Create
+            </Link>
+            {user?.role === 'ADMIN' && (
+              <Link href="/admin/moderation" className={`${navLinkClass('/admin/moderation')} inline-flex items-center gap-1.5`}>
+                <ShieldAlert className="h-3.5 w-3.5" />
+                <span>Admin</span>
+              </Link>
+            )}
           </nav>
         </div>
 
-        <form onSubmit={handleOpenById} className="hidden flex-1 max-w-sm lg:flex">
-          <div className="relative w-full">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={pollIdInput}
-              onChange={(e) => setPollIdInput(e.target.value)}
-              placeholder="Paste Poll UUID and press Enter..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-        </form>
-
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           <Link
             href="/create"
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
@@ -77,39 +62,38 @@ export function Navbar() {
             <span>Create Poll</span>
           </Link>
 
+          <NotificationBell />
+
           {user ? (
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={openAuthModal}
+              <Link
+                href="/profile"
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-                title="Switch account"
+                title="View profile"
               >
                 <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
                   {user.initials}
                 </span>
                 <span className="hidden sm:inline">{user.username}</span>
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-              </button>
+              </Link>
               <button
                 type="button"
                 onClick={signOut}
                 className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
-                title="Sign out (switch to Guest)"
+                title="Sign out"
                 aria-label="Sign out"
               >
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={openAuthModal}
+            <Link
+              href="/login"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             >
               <UserCircle2 className="h-4 w-4 text-slate-500" />
               <span>Sign In</span>
-            </button>
+            </Link>
           )}
         </div>
       </div>

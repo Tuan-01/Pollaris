@@ -1,14 +1,10 @@
-import { Router, type NextFunction, type Request, type Response } from 'express';
+import { Router } from 'express';
 import { optionalAuth, requireAuth } from '../middlewares/auth';
 import { validate } from '../middlewares/validate';
 import { PollController } from '../controllers/poll.controller';
 import { VoteController } from '../controllers/vote.controller';
 import { CastVoteSchema, CreatePollSchema, PollIdParamSchema } from '../types/poll.schemas';
-
-/** Express 4 does not forward rejected promises to the error handler — do it explicitly. */
-const asyncHandler =
-  (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res).catch(next);
+import { asyncHandler } from '../utils/asyncHandler';
 
 export const pollRouter = Router();
 

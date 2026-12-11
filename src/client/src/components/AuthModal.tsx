@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { X, KeyRound, ShieldCheck, User } from 'lucide-react';
-import { SEEDED_USERS, useAuth } from '@/context/AuthContext';
+import { useAuth } from '@/context/AuthContext';
+import { SEEDED_USERS } from '@/types/auth';
 
 export function AuthModal() {
   const {

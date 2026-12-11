@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { SEEDED_USERS, type DemoUser } from '@/types/poll';
+import { SEEDED_USERS, type DemoUser } from '@/types/auth';
 
 interface AuthState {
   token: string | null;

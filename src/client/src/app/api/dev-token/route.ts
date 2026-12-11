@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
-import { SEEDED_USERS } from '@/types/poll';
+import { SEEDED_USERS } from '@/types/auth';
 
 const DEV_JWT_SECRET =
   process.env.JWT_SECRET || 'change-me-to-a-long-random-string-at-least-32-chars';

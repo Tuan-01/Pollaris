@@ -13,7 +13,8 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { createPoll, extractApiError, rememberPollId } from '@/lib/api';
+import { extractApiError } from '@/lib/api/client';
+import { createPoll, rememberPollId } from '@/lib/api/polls';
 import { useAuth } from '@/context/AuthContext';
 import {
   POLL_CATEGORIES,

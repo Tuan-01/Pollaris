@@ -61,3 +61,17 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
     next(err);
   }
 }
+
+export function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  requireAuth(req, res, (err?: unknown) => {
+    if (err) {
+      next(err);
+      return;
+    }
+    if (req.user?.role !== 'ADMIN') {
+      next(Errors.forbidden('Admin access required'));
+      return;
+    }
+    next();
+  });
+}

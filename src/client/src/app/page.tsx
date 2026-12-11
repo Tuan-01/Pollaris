@@ -14,11 +14,8 @@ import {
   AlertCircle,
   Lock,
 } from 'lucide-react';
-import {
-  checkBackendHealth,
-  getPollById,
-  getSavedPollIds,
-} from '@/lib/api';
+import { checkBackendHealth } from '@/lib/api/client';
+import { getPollById, getSavedPollIds } from '@/lib/api/polls';
 import { useAuth } from '@/context/AuthContext';
 import type { PollDetail } from '@/types/poll';
 

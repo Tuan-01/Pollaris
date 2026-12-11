@@ -16,7 +16,8 @@ import {
   UserCheck,
   Vote,
 } from 'lucide-react';
-import { castVote, extractApiError, getPollById, rememberPollId } from '@/lib/api';
+import { extractApiError } from '@/lib/api/client';
+import { castVote, getPollById, rememberPollId } from '@/lib/api/polls';
 import { useAuth } from '@/context/AuthContext';
 import { ResultChart } from '@/components/ResultChart';
 import type { PollDetail } from '@/types/poll';
