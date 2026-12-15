@@ -1,23 +1,28 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { SEEDED_USERS, type DemoUser } from '@/types/auth';
+import axios from 'axios';
+import { getMe, login as apiLogin, register as apiRegister } from '@/lib/api/auth';
+import { extractApiError } from '@/lib/api/client';
+import type { AuthUser, RegisterPayload } from '@/types/auth';
 
 interface AuthState {
   token: string | null;
-  user: DemoUser | null;
-  isCustomToken: boolean;
+  user: AuthUser | null;
 }
 
 interface AuthContextValue extends AuthState {
   isAuthModalOpen: boolean;
   openAuthModal: () => void;
   closeAuthModal: () => void;
-  signInAsDemoUser: (userId: string) => Promise<void>;
-  signInWithCustomToken: (token: string, label?: string) => void;
+  login: (email: string, password: string) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<void>;
+  refreshUser: () => Promise<AuthUser | null>;
   signOut: () => void;
   authLoading: boolean;
   authError: string | null;
+  clearAuthError: () => void;
+  authReady: boolean;
 }
 
 const STORAGE_KEY = 'pollaris_auth_session';
@@ -28,25 +33,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState>({
     token: null,
     user: null,
-    isCustomToken: false,
   });
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as AuthState;
-        if (parsed.token) {
-          setState(parsed);
-        }
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-  }, []);
+  const [authReady, setAuthReady] = useState(false);
 
   const persist = useCallback((next: AuthState) => {
     setState(next);
@@ -57,28 +48,98 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         window.localStorage.removeItem(STORAGE_KEY);
       }
     } catch {
-      // ignore storage errors
+      // Ignore storage quota or private-mode errors
     }
   }, []);
 
-  const signInAsDemoUser = useCallback(
-    async (userId: string) => {
+  const signOut = useCallback(() => {
+    setAuthError(null);
+    persist({ token: null, user: null });
+  }, [persist]);
+
+  // Hydrate session from localStorage and verify token against GET /api/auth/me
+  useEffect(() => {
+    let active = true;
+
+    async function hydrate() {
+      let savedToken: string | null = null;
+      let savedUser: AuthUser | null = null;
+
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<AuthState>;
+          if (typeof parsed.token === 'string' && parsed.token.trim()) {
+            savedToken = parsed.token;
+            savedUser = parsed.user ?? null;
+          }
+        }
+      } catch {
+        // Corrupted localStorage — clear it
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!savedToken) {
+        if (active) setAuthReady(true);
+        return;
+      }
+
+      if (active) {
+        setState({ token: savedToken, user: savedUser });
+      }
+
+      try {
+        const freshUser = await getMe(savedToken);
+        if (active) {
+          persist({ token: savedToken, user: freshUser });
+        }
+      } catch (err) {
+        if (!active) return;
+        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+        if (status === 401) {
+          persist({ token: null, user: null });
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    }
+
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, [persist]);
+
+  const openAuthModal = useCallback(() => {
+    setAuthError(null);
+    setIsAuthModalOpen(true);
+  }, []);
+
+  const closeAuthModal = useCallback(() => {
+    setAuthError(null);
+    setIsAuthModalOpen(false);
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const login = useCallback(
+    async (email: string, password: string) => {
       setAuthLoading(true);
       setAuthError(null);
       try {
-        const res = await fetch('/api/dev-token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId }),
-        });
-        if (!res.ok) {
-          throw new Error('Could not issue demo JWT token');
-        }
-        const data = (await res.json()) as { token: string; user: DemoUser };
-        persist({ token: data.token, user: data.user, isCustomToken: false });
+        const res = await apiLogin({ email, password });
+        persist({ token: res.token, user: res.user });
         setIsAuthModalOpen(false);
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Sign-in failed');
+        const apiErr = extractApiError(err);
+        setAuthError(apiErr.message);
+        throw err;
       } finally {
         setAuthLoading(false);
       }
@@ -86,46 +147,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [persist],
   );
 
-  const signInWithCustomToken = useCallback(
-    (token: string, label = 'Custom JWT') => {
-      const trimmed = token.trim().replace(/^Bearer\s+/i, '');
-      if (!trimmed) {
-        setAuthError('Please enter a valid JWT token.');
-        return;
-      }
+  const register = useCallback(
+    async (payload: RegisterPayload) => {
+      setAuthLoading(true);
       setAuthError(null);
-      persist({
-        token: trimmed,
-        user: {
-          id: 'custom',
-          username: label,
-          email: 'custom-jwt@pollaris.local',
-          role: 'USER',
-          initials: 'JW',
-        },
-        isCustomToken: true,
-      });
-      setIsAuthModalOpen(false);
+      try {
+        const res = await apiRegister(payload);
+        persist({ token: res.token, user: res.user });
+        setIsAuthModalOpen(false);
+      } catch (err) {
+        const apiErr = extractApiError(err);
+        setAuthError(apiErr.message);
+        throw err;
+      } finally {
+        setAuthLoading(false);
+      }
     },
     [persist],
   );
 
-  const signOut = useCallback(() => {
-    persist({ token: null, user: null, isCustomToken: false });
-  }, [persist]);
+  const refreshUser = useCallback(async (): Promise<AuthUser | null> => {
+    if (!state.token) return null;
+    try {
+      const freshUser = await getMe(state.token);
+      persist({ token: state.token, user: freshUser });
+      return freshUser;
+    } catch (err) {
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      if (status === 401) {
+        signOut();
+      }
+      return null;
+    }
+  }, [state.token, persist, signOut]);
 
   return (
     <AuthContext.Provider
       value={{
-        ...state,
+        token: state.token,
+        user: state.user,
         isAuthModalOpen,
-        openAuthModal: () => setIsAuthModalOpen(true),
-        closeAuthModal: () => setIsAuthModalOpen(false),
-        signInAsDemoUser,
-        signInWithCustomToken,
+        openAuthModal,
+        closeAuthModal,
+        login,
+        register,
+        refreshUser,
         signOut,
         authLoading,
         authError,
+        clearAuthError,
+        authReady,
       }}
     >
       {children}
@@ -138,5 +209,3 @@ export function useAuth() {
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
 }
-
-export { SEEDED_USERS };

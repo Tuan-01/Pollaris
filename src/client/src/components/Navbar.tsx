@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Plus, LogOut, UserCircle2, ShieldAlert } from 'lucide-react';
@@ -10,6 +10,11 @@ import { NotificationBell } from '@/components/notifications/NotificationBell';
 export function Navbar() {
   const pathname = usePathname();
   const { user, signOut } = useAuth();
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.avatarUrl]);
 
   const navLinkClass = (href: string) => {
     const isActive = href === '/' ? pathname === '/' : pathname.startsWith(href);
@@ -19,6 +24,11 @@ export function Navbar() {
         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
     }`;
   };
+
+  const userInitials = user
+    ? (user.displayName || user.username).trim().slice(0, 2).toUpperCase()
+    : '';
+  const userLabel = user ? user.displayName || user.username : '';
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
@@ -71,10 +81,19 @@ export function Navbar() {
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
                 title="View profile"
               >
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
-                  {user.initials}
-                </span>
-                <span className="hidden sm:inline">{user.username}</span>
+                {user.avatarUrl && !avatarFailed ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={userLabel}
+                    onError={() => setAvatarFailed(true)}
+                    className="h-6 w-6 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+                    {userInitials}
+                  </span>
+                )}
+                <span className="hidden max-w-[120px] truncate sm:inline">{userLabel}</span>
               </Link>
               <button
                 type="button"

@@ -1,138 +1,369 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, KeyRound, ShieldCheck, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { SEEDED_USERS } from '@/types/auth';
+import { extractApiError } from '@/lib/api/client';
+
+type AuthTab = 'signin' | 'register';
 
 export function AuthModal() {
   const {
     isAuthModalOpen,
     closeAuthModal,
-    user,
-    signInAsDemoUser,
-    signInWithCustomToken,
-    signOut,
+    login,
+    register,
     authLoading,
     authError,
+    clearAuthError,
   } = useAuth();
-  const [customToken, setCustomToken] = useState('');
+
+  const [tab, setTab] = useState<AuthTab>('signin');
+
+  // Sign In fields
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+
+  // Register fields
+  const [username, setUsername] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+
+  // Local / field-level errors
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[] | undefined>>({});
+
+  useEffect(() => {
+    if (!isAuthModalOpen) return;
+    setLocalError(null);
+    setFieldErrors({});
+  }, [isAuthModalOpen]);
+
+  useEffect(() => {
+    if (!isAuthModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAuthModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAuthModalOpen, closeAuthModal]);
 
   if (!isAuthModalOpen) return null;
 
-  const handleCustomSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    signInWithCustomToken(customToken);
-    setCustomToken('');
+  const switchTab = (next: AuthTab) => {
+    setTab(next);
+    setLocalError(null);
+    setFieldErrors({});
+    clearAuthError();
   };
 
+  const resetForms = () => {
+    setLoginEmail('');
+    setLoginPassword('');
+    setUsername('');
+    setRegEmail('');
+    setDisplayName('');
+    setRegPassword('');
+    setConfirmPassword('');
+    setLocalError(null);
+    setFieldErrors({});
+  };
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setFieldErrors({});
+    try {
+      await login(loginEmail.trim(), loginPassword);
+      resetForms();
+    } catch (err) {
+      const parsed = extractApiError(err);
+      if (parsed.fieldErrors) setFieldErrors(parsed.fieldErrors);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setFieldErrors({});
+    clearAuthError();
+
+    if (regPassword !== confirmPassword) {
+      setLocalError('Passwords do not match.');
+      setFieldErrors({ confirmPassword: ['Passwords do not match.'] });
+      return;
+    }
+
+    try {
+      await register({
+        username: username.trim(),
+        email: regEmail.trim(),
+        password: regPassword,
+        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+      });
+      resetForms();
+    } catch (err) {
+      const parsed = extractApiError(err);
+      if (parsed.fieldErrors) setFieldErrors(parsed.fieldErrors);
+    }
+  };
+
+  const bannerError = localError || authError;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeAuthModal();
+      }}
+    >
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">Sign In to Pollaris</h2>
+            <h2 id="auth-modal-title" className="text-lg font-bold text-slate-900">
+              {tab === 'signin' ? 'Sign In to Pollaris' : 'Create a Pollaris Account'}
+            </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Sprint 4 Dev Auth: select a seeded PostgreSQL user or paste a JWT Bearer token.
+              {tab === 'signin'
+                ? 'Sign in to vote, create polls, bookmark, and join discussions.'
+                : 'Join the community to create polls and make better decisions together.'}
             </p>
           </div>
           <button
             type="button"
             onClick={closeAuthModal}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
             aria-label="Close"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {authError && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {authError}
+        {/* Tab switcher */}
+        <div className="mt-5 grid grid-cols-2 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => switchTab('signin')}
+            className={`rounded-lg py-2 text-sm font-semibold transition ${
+              tab === 'signin'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('register')}
+            className={`rounded-lg py-2 text-sm font-semibold transition ${
+              tab === 'register'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Register
+          </button>
+        </div>
+
+        {bannerError && (
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+            <span>{bannerError}</span>
           </div>
         )}
 
-        <div className="mt-5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
-            <span>Seeded Accounts (from prisma/seed.ts)</span>
-          </div>
+        {tab === 'signin' ? (
+          <form onSubmit={handleSignIn} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="modal-login-email" className="block text-xs font-semibold text-slate-700">
+                Email
+              </label>
+              <input
+                id="modal-login-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              {fieldErrors.email?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.email[0]}</p>
+              )}
+            </div>
 
-          <div className="mt-2.5 space-y-2">
-            {SEEDED_USERS.map((demo) => {
-              const isActive = user?.id === demo.id;
-              return (
+            <div>
+              <label htmlFor="modal-login-password" className="block text-xs font-semibold text-slate-700">
+                Password
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="modal-login-password"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+                />
                 <button
-                  key={demo.id}
                   type="button"
-                  disabled={authLoading}
-                  onClick={() => signInAsDemoUser(demo.id)}
-                  className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
-                    isActive
-                      ? 'border-blue-600 bg-blue-50/70'
-                      : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
-                  }`}
+                  onClick={() => setShowLoginPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
-                      {demo.initials}
-                    </span>
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900">{demo.username}</div>
-                      <div className="text-xs text-slate-500">{demo.email}</div>
-                    </div>
-                  </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      isActive ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {isActive ? 'Active' : 'Use'}
-                  </span>
+                  {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
-              );
-            })}
-          </div>
-        </div>
+              </div>
+              {fieldErrors.password?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.password[0]}</p>
+              )}
+            </div>
 
-        <div className="my-5 border-t border-slate-200" />
-
-        <form onSubmit={handleCustomSubmit} className="space-y-2.5">
-          <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            <KeyRound className="h-3.5 w-3.5 text-slate-500" />
-            <span>Or Paste Custom JWT Token</span>
-          </label>
-          <textarea
-            rows={2}
-            value={customToken}
-            onChange={(e) => setCustomToken(e.target.value)}
-            placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
-          />
-          <div className="flex items-center justify-between gap-2">
-            {user ? (
-              <button
-                type="button"
-                onClick={() => {
-                  signOut();
-                  closeAuthModal();
-                }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800"
-              >
-                <User className="h-3.5 w-3.5" />
-                Continue as Guest
-              </button>
-            ) : (
-              <span className="text-xs text-slate-400">Currently browsing as Guest</span>
-            )}
             <button
               type="submit"
-              className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+              disabled={authLoading}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Apply Token
+              {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{authLoading ? 'Signing in...' : 'Sign In'}</span>
             </button>
-          </div>
-        </form>
+          </form>
+        ) : (
+          <form onSubmit={handleRegister} className="mt-5 space-y-3.5">
+            <div>
+              <label htmlFor="modal-reg-username" className="block text-xs font-semibold text-slate-700">
+                Username
+              </label>
+              <input
+                id="modal-reg-username"
+                type="text"
+                required
+                minLength={3}
+                maxLength={30}
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="e.g. alex_chen"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                3–30 characters: letters, numbers, and underscores only.
+              </p>
+              {fieldErrors.username?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.username[0]}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="modal-reg-email" className="block text-xs font-semibold text-slate-700">
+                Email
+              </label>
+              <input
+                id="modal-reg-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={regEmail}
+                onChange={(e) => setRegEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              {fieldErrors.email?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.email[0]}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="modal-reg-displayName" className="block text-xs font-semibold text-slate-700">
+                Display Name <span className="font-normal text-slate-400">(optional)</span>
+              </label>
+              <input
+                id="modal-reg-displayName"
+                type="text"
+                maxLength={80}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Alex Chen"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              {fieldErrors.displayName?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.displayName[0]}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="modal-reg-password" className="block text-xs font-semibold text-slate-700">
+                Password
+              </label>
+              <div className="relative mt-1">
+                <input
+                  id="modal-reg-password"
+                  type={showRegPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  placeholder="Create a strong password"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRegPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                At least 8 characters, including letters and numbers.
+              </p>
+              {fieldErrors.password?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.password[0]}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="modal-reg-confirm" className="block text-xs font-semibold text-slate-700">
+                Confirm Password
+              </label>
+              <input
+                id="modal-reg-confirm"
+                type={showRegPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              {fieldErrors.confirmPassword?.[0] && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.confirmPassword[0]}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{authLoading ? 'Creating account...' : 'Create Account'}</span>
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );
