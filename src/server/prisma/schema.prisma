@@ -1,9 +1,14 @@
 // Pollaris — persistence model (PostgreSQL 16, Prisma ORM)
-// Scope of this iteration: users (minimal), polls, poll_options, votes.
-// Integrity rules enforced by the database itself (see also migration.sql CHECKs):
-//   I01  one vote per (poll, user)            -> UNIQUE (poll_id, user_id)
-//   I01  the chosen option belongs to the poll -> FK (option_id, poll_id) -> poll_options(id, poll_id)
-//        tallies never negative                 -> CHECK (vote_count >= 0)
+// Full MVP schema (UC01–UC13): users, polls, poll_options, votes, comments, comment_upvotes,
+// bookmarks, ai_analyses, notifications, moderation_reports.
+// Integrity rules enforced by the database itself (see also the CHECKs in migration.sql files):
+//   I01  one vote per (poll, user)              -> UNIQUE (poll_id, user_id)
+//   I01  the chosen option belongs to the poll   -> FK (option_id, poll_id) -> poll_options(id, poll_id)
+//        tallies never negative                   -> CHECK (vote_count >= 0)
+//   I02  a reply's parent belongs to the same poll -> FK (parent_id, poll_id) -> comments(id, poll_id)
+//   I02  a comment's option tag belongs to its poll -> FK (option_id, poll_id) -> poll_options(id, poll_id)
+//        one upvote per (comment, user), one bookmark per (user, poll) -> composite primary keys
+//   I03  one report per (reporter, target)        -> UNIQUE (reporter_id, target_type, target_id)
 
 generator client {
   provider = "prisma-client-js"
@@ -49,42 +54,102 @@ enum PollStatus {
   CLOSED
 }
 
+/// Shared with NotificationService.notify (src/services/notification.service.ts).
+enum NotificationType {
+  NEW_VOTE
+  NEW_COMMENT
+  COMMENT_REPLY
+  POLL_CLOSED
+  AI_READY
+  REPORT_RESOLVED
+}
+
+enum ReportTargetType {
+  POLL
+  COMMENT
+}
+
+enum ReportReason {
+  SPAM
+  HARASSMENT
+  MISINFORMATION
+  OFF_TOPIC
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  RESOLVED
+  DISMISSED
+}
+
+enum ModerationAction {
+  DISMISS
+  HIDE
+  REMOVE
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   username     String   @unique @db.VarChar(50)
   email        String   @unique @db.VarChar(100)
   passwordHash String   @map("password_hash") @db.VarChar(255)
   role         Role     @default(USER)
+  /// UC07 profile fields (all optional).
+  displayName  String?  @map("display_name") @db.VarChar(80)
+  bio          String?  @db.VarChar(300)
+  avatarUrl    String?  @map("avatar_url") @db.VarChar(255)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Defaults to now() so the column can be added to a table that already has rows.
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  polls Poll[]
-  votes Vote[]
+  polls                  Poll[]
+  votes                  Vote[]
+  comments               Comment[]
+  commentUpvotes         CommentUpvote[]
+  bookmarks              Bookmark[]
+  notificationsReceived  Notification[]     @relation("NotificationRecipient")
+  notificationsTriggered Notification[]     @relation("NotificationActor")
+  reportsFiled           ModerationReport[] @relation("ReportReporter")
+  reportsResolved        ModerationReport[] @relation("ReportResolver")
 
   @@map("users")
 }
 
 model Poll {
-  id           String         @id @default(uuid()) @db.Uuid
-  creatorId    String         @map("creator_id") @db.Uuid
-  title        String         @db.VarChar(250)
-  description  String?        @db.Text
-  category     PollCategory   @default(GENERAL)
-  visibility   PollVisibility @default(PUBLIC)
-  resultPolicy ResultPolicy   @default(ALWAYS) @map("result_policy")
-  status       PollStatus     @default(ACTIVE)
-  deadline     DateTime       @db.Timestamptz(6)
+  id            String         @id @default(uuid()) @db.Uuid
+  creatorId     String         @map("creator_id") @db.Uuid
+  title         String         @db.VarChar(250)
+  description   String?        @db.Text
+  category      PollCategory   @default(GENERAL)
+  visibility    PollVisibility @default(PUBLIC)
+  resultPolicy  ResultPolicy   @default(ALWAYS) @map("result_policy")
+  status        PollStatus     @default(ACTIVE)
+  deadline      DateTime       @db.Timestamptz(6)
   /// UC11 — final decision recorded by the creator (may differ from the vote leader).
-  finalOptionId String?       @map("final_option_id") @db.Uuid
-  finalReason   String?       @map("final_reason") @db.VarChar(500)
-  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  finalOptionId String?        @map("final_option_id") @db.Uuid
+  finalReason   String?        @map("final_reason") @db.VarChar(500)
+  /// UC11 — when the final decision was recorded.
+  decidedAt     DateTime?      @map("decided_at") @db.Timestamptz(6)
+  /// UC04 — when the poll was closed early by its creator (null when it simply expired).
+  closedAt      DateTime?      @map("closed_at") @db.Timestamptz(6)
+  /// UC13 — hidden by a moderator; excluded from every public listing.
+  isHidden      Boolean        @default(false) @map("is_hidden")
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  creator     User         @relation(fields: [creatorId], references: [id], onDelete: Cascade)
-  options     PollOption[] @relation("PollOptions")
-  finalOption PollOption?  @relation("PollFinalOption", fields: [finalOptionId], references: [id], onDelete: SetNull)
-  votes       Vote[]
+  creator       User           @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  options       PollOption[]   @relation("PollOptions")
+  finalOption   PollOption?    @relation("PollFinalOption", fields: [finalOptionId], references: [id], onDelete: SetNull)
+  votes         Vote[]
+  comments      Comment[]
+  bookmarks     Bookmark[]
+  aiAnalyses    AIAnalysis[]
+  notifications Notification[]
 
   @@index([status, visibility, createdAt])
+  /// Public feed: visibility = PUBLIC AND is_hidden = false ORDER BY created_at.
+  @@index([visibility, isHidden, createdAt])
   @@index([category])
   @@index([creatorId])
   @@map("polls")
@@ -98,9 +163,10 @@ model PollOption {
   /// Cached tally. Only ever changed inside the voting transaction (atomic UPDATE ... + 1).
   voteCount Int    @default(0) @map("vote_count")
 
-  poll         Poll   @relation("PollOptions", fields: [pollId], references: [id], onDelete: Cascade)
-  finalForPoll Poll[] @relation("PollFinalOption")
+  poll         Poll      @relation("PollOptions", fields: [pollId], references: [id], onDelete: Cascade)
+  finalForPoll Poll[]    @relation("PollFinalOption")
   votes        Vote[]
+  comments     Comment[]
 
   @@unique([pollId, order])
   /// Target of the composite FK from votes — guarantees option/poll consistency.
@@ -124,4 +190,138 @@ model Vote {
   @@unique([pollId, userId])
   @@index([optionId])
   @@map("votes")
+}
+
+/// UC09 — threaded discussion. Comments are soft-deleted (is_deleted) so replies keep their parent.
+model Comment {
+  id          String   @id @default(uuid()) @db.Uuid
+  pollId      String   @map("poll_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  /// Reply target; must be a comment of the same poll (composite FK, I02).
+  parentId    String?  @map("parent_id") @db.Uuid
+  /// Optional option tag; must be an option of the same poll (composite FK, I02).
+  optionId    String?  @map("option_id") @db.Uuid
+  content     String   @db.VarChar(1000)
+  /// Cached tally. Only ever changed together with comment_upvotes in one transaction.
+  upvoteCount Int      @default(0) @map("upvote_count")
+  isDeleted   Boolean  @default(false) @map("is_deleted")
+  /// UC13 — hidden by a moderator.
+  isHidden    Boolean  @default(false) @map("is_hidden")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  poll    Poll            @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent  Comment?        @relation("CommentReplies", fields: [parentId, pollId], references: [id, pollId], onDelete: Cascade)
+  replies Comment[]       @relation("CommentReplies")
+  /// NoAction (checked at end of statement): options are only ever removed together with their poll,
+  /// whose cascade removes the comments in the same statement. SET NULL is not possible on a composite
+  /// key that includes the NOT NULL poll_id.
+  option  PollOption?     @relation(fields: [optionId, pollId], references: [id, pollId], onDelete: NoAction)
+  upvotes CommentUpvote[]
+
+  /// Target of the composite FK from replies (parent_id, poll_id).
+  @@unique([id, pollId])
+  @@index([pollId, createdAt])
+  @@index([parentId])
+  @@index([userId])
+  @@index([optionId])
+  @@map("comments")
+}
+
+/// UC09 — one upvote per (comment, user); toggled transactionally with comments.upvote_count.
+model CommentUpvote {
+  commentId String   @map("comment_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
+  @@index([userId])
+  @@map("comment_upvotes")
+}
+
+/// UC01/UC03 — saved polls.
+model Bookmark {
+  userId    String   @map("user_id") @db.Uuid
+  pollId    String   @map("poll_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  @@id([userId, pollId])
+  @@index([userId, createdAt])
+  @@index([pollId])
+  @@map("bookmarks")
+}
+
+/// UC03 — cached Gemini opinion summaries (newest row per poll is the cache entry).
+model AIAnalysis {
+  id                 String   @id @default(uuid()) @db.Uuid
+  pollId             String   @map("poll_id") @db.Uuid
+  summaryText        String   @map("summary_text") @db.Text
+  prosCons           Json     @map("pros_cons")
+  /// -1.0 (negative) .. +1.0 (positive).
+  sentimentScore     Float?   @map("sentiment_score")
+  /// Notes about evidence the AI reported as missing (string[]), returned with cached summaries.
+  missingInformation Json     @default("[]") @map("missing_information")
+  /// Number of valid comments the summary was based on (drives cache invalidation).
+  commentCount       Int      @map("comment_count")
+  generatedAt        DateTime @default(now()) @map("generated_at") @db.Timestamptz(6)
+
+  poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  @@index([pollId, generatedAt])
+  @@map("ai_analyses")
+}
+
+/// UC05 — in-app notifications.
+model Notification {
+  id          String           @id @default(uuid()) @db.Uuid
+  recipientId String           @map("recipient_id") @db.Uuid
+  actorId     String?          @map("actor_id") @db.Uuid
+  pollId      String?          @map("poll_id") @db.Uuid
+  type        NotificationType
+  content     String           @db.VarChar(255)
+  isRead      Boolean          @default(false) @map("is_read")
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  recipient User  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  poll      Poll? @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, isRead, createdAt])
+  @@index([actorId])
+  @@index([pollId])
+  @@map("notifications")
+}
+
+/// UC12/UC13 — content reports. target_id points to a poll or a comment (polymorphic, no FK);
+/// the moderation service validates it.
+model ModerationReport {
+  id           String            @id @default(uuid()) @db.Uuid
+  reporterId   String?           @map("reporter_id") @db.Uuid
+  targetType   ReportTargetType  @map("target_type")
+  targetId     String            @map("target_id") @db.Uuid
+  reason       ReportReason
+  details      String?           @db.VarChar(500)
+  status       ReportStatus      @default(PENDING)
+  action       ModerationAction?
+  resolvedById String?           @map("resolved_by_id") @db.Uuid
+  resolvedAt   DateTime?         @map("resolved_at") @db.Timestamptz(6)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  reporter   User? @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  resolvedBy User? @relation("ReportResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  /// One report per member per target (409 DUPLICATE_REPORT).
+  @@unique([reporterId, targetType, targetId])
+  @@index([status, createdAt])
+  /// Resolving a report closes every PENDING report on the same target.
+  @@index([targetType, targetId])
+  @@index([resolvedById])
+  @@map("moderation_reports")
 }
