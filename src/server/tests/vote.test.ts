@@ -74,7 +74,9 @@ describe('POST /api/polls/:id/vote', () => {
   it('rejects votes after the deadline (409 POLL_CLOSED)', async () => {
     const creator = await createUser();
     const poll = await createPollViaApi(creator.id);
-    await prisma.poll.update({ where: { id: poll.id }, data: { deadline: new Date(Date.now() - 1000) } });
+    // castVote checks `deadline > now()` with the DATABASE clock, so the expired deadline is derived from that
+    // same clock. Using the app clock (Date.now()) made the test depend on app/DB clock agreement.
+    await prisma.$executeRaw`UPDATE polls SET deadline = now() - interval '1 second' WHERE id = ${poll.id}::uuid`;
 
     const res = await request(app).post(`/api/polls/${poll.id}/vote`).set(auth(creator.id)).send({ optionId: poll.options[0].id });
     expect(res.status).toBe(409);
