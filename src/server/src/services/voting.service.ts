@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
+import type { AuthUser } from '../middlewares/auth';
 import { PollService, type PollDetail } from './poll.service';
 
 export interface CastVoteResult {
@@ -32,7 +33,7 @@ export const VotingService = {
    *      Row-level locking on the option row means concurrent increments never lose updates.
    * If any step throws, the whole transaction rolls back, so SUM(vote_count) == COUNT(votes) always holds.
    */
-  async castVote(pollId: string, userId: string, optionId: string): Promise<CastVoteResult> {
+  async castVote(pollId: string, voter: AuthUser, optionId: string): Promise<CastVoteResult> {
     let voteId: string;
     try {
       voteId = await prisma.$transaction(
@@ -46,7 +47,7 @@ export const VotingService = {
           if (!rows[0].is_open) throw Errors.pollClosed();
 
           const vote = await tx.vote.create({
-            data: { pollId, userId, optionId },
+            data: { pollId, userId: voter.id, optionId },
             select: { id: true },
           });
 
@@ -75,7 +76,7 @@ export const VotingService = {
     }
 
     // Read back after commit so the response reflects every committed vote, including others'.
-    const poll = await PollService.getPollDetail(pollId, userId);
+    const poll = await PollService.getPollDetail(pollId, voter);
     return { voteId, optionId, poll };
   },
 };

@@ -5,7 +5,16 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
-import { app, auth, createPollViaApi, createUser, createUsers, prisma, resetDb } from './helpers';
+import {
+  app,
+  assertTalliesMatchVotes,
+  auth,
+  createPollViaApi,
+  createUser,
+  createUsers,
+  prisma,
+  resetDb,
+} from './helpers';
 
 let server: http.Server;
 let baseUrl: string;
@@ -22,14 +31,6 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 beforeEach(resetDb);
-
-async function assertTalliesMatchVotes(pollId: string) {
-  const options = await prisma.pollOption.findMany({ where: { pollId } });
-  const grouped = await prisma.vote.groupBy({ by: ['optionId'], where: { pollId }, _count: { _all: true } });
-  const counted = new Map(grouped.map((g) => [g.optionId, g._count._all]));
-  for (const o of options) expect(o.voteCount).toBe(counted.get(o.id) ?? 0);
-  return options.reduce((s, o) => s + o.voteCount, 0);
-}
 
 it('same user, 50 simultaneous votes -> exactly one accepted, 49 rejected with 409', async () => {
   const creator = await createUser();

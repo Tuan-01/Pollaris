@@ -6,7 +6,7 @@ export const VoteController = {
   /** POST /api/polls/:id/vote */
   async cast(req: Request, res: Response) {
     const { optionId } = req.body as CastVoteInput;
-    const result = await VotingService.castVote(req.params.id, req.user!.id, optionId);
+    const result = await VotingService.castVote(req.params.id, req.user!, optionId);
     res.status(201).json({ data: result });
   },
 };

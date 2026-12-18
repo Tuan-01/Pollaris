@@ -3,12 +3,25 @@ import { optionalAuth, requireAuth } from '../middlewares/auth';
 import { validate } from '../middlewares/validate';
 import { PollController } from '../controllers/poll.controller';
 import { VoteController } from '../controllers/vote.controller';
-import { CastVoteSchema, CreatePollSchema, PollIdParamSchema } from '../types/poll.schemas';
+import {
+  CastVoteSchema,
+  CreatePollSchema,
+  ListPollsQuerySchema,
+  MyPollsQuerySchema,
+  PollIdParamSchema,
+} from '../types/poll.schemas';
 import { asyncHandler } from '../utils/asyncHandler';
 
 export const pollRouter = Router();
 
+pollRouter.get('/', optionalAuth, validate(ListPollsQuerySchema, 'query'), asyncHandler(PollController.list));
+
 pollRouter.post('/', requireAuth, validate(CreatePollSchema), asyncHandler(PollController.create));
+
+// Static paths must be declared before /:id, otherwise they are parsed as poll ids.
+pollRouter.get('/stats', asyncHandler(PollController.stats));
+pollRouter.get('/mine', requireAuth, validate(MyPollsQuerySchema, 'query'), asyncHandler(PollController.mine));
+pollRouter.get('/bookmarks', requireAuth, asyncHandler(PollController.bookmarks));
 
 pollRouter.get('/:id', optionalAuth, validate(PollIdParamSchema, 'params'), asyncHandler(PollController.getById));
 

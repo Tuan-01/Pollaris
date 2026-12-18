@@ -30,7 +30,9 @@ export function tokenFor(userId: string, role: 'USER' | 'ADMIN' = 'USER') {
   return jwt.sign({ sub: userId, role }, process.env.JWT_SECRET!, { algorithm: 'HS256', expiresIn: '1h' });
 }
 
-export const auth = (userId: string) => ({ Authorization: `Bearer ${tokenFor(userId)}` });
+export const auth = (userId: string, role: 'USER' | 'ADMIN' = 'USER') => ({
+  Authorization: `Bearer ${tokenFor(userId, role)}`,
+});
 
 export const inDays = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString();
 
@@ -53,4 +55,29 @@ export async function createPollViaApi(creatorId: string, overrides: Record<stri
     id: string;
     options: { id: string; text: string; order: number }[];
   };
+}
+
+/** Lets the deadline pass without closing the poll. Uses the database clock, which is what the API trusts. */
+export async function expirePoll(pollId: string) {
+  await prisma.$executeRaw`UPDATE polls SET deadline = now() - interval '1 second' WHERE id = ${pollId}::uuid`;
+}
+
+/** Casts votes through the API, one new user per entry; each entry is an option index. */
+export async function voteAs(poll: { id: string; options: { id: string }[] }, optionIndexes: number[]) {
+  const voters = await createUsers(optionIndexes.length);
+  for (const [i, voter] of voters.entries()) {
+    const res = await request(app)
+      .post(`/api/polls/${poll.id}/vote`)
+      .set(auth(voter.id))
+      .send({ optionId: poll.options[optionIndexes[i]].id });
+    if (res.status !== 201) throw new Error(`voteAs failed: ${res.status} ${JSON.stringify(res.body)}`);
+  }
+  return voters;
+}
+
+/** Fails unless every cached tally equals the number of stored votes; returns the number of votes. */
+export async function assertTalliesMatchVotes(pollId: string) {
+  const options = await prisma.pollOption.findMany({ where: { pollId }, include: { _count: { select: { votes: true } } } });
+  for (const option of options) expect(option.voteCount).toBe(option._count.votes);
+  return options.reduce((sum, option) => sum + option.voteCount, 0);
 }
