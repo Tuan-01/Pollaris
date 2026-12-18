@@ -196,11 +196,15 @@ describe('changing votes (UC08)', () => {
         request(baseUrl).post(`/api/polls/${poll.id}/vote`).set(auth(late.id)).send({ optionId: poll.options[1].id }),
       ]);
       // Wait until both requests are really queued behind this lock, then let the deadline pass on the DB clock.
-      for (let waiting = 0n; waiting < 2n; ) {
-        const [row] = await prisma.$queryRaw<{ n: bigint }[]>`
-          SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`;
+      let waiting = 0;
+      for (let i = 0; i < 80 && waiting < 2; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        const [row] = await prisma.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND datname = current_database()`;
         waiting = row.n;
       }
+      expect(waiting).toBe(2);
       await tx.$queryRaw`SELECT pg_sleep(1.2)::text`;
     }, { timeout: 10_000 });
 

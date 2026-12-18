@@ -124,6 +124,58 @@ describe('POST /api/polls/:id/vote', () => {
   });
 });
 
+describe('NEW_VOTE notifications', () => {
+  const cast = (pollId: string, userId: string, optionId: string) =>
+    request(app).post(`/api/polls/${pollId}/vote`).set(auth(userId)).send({ optionId });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('tells the creator about a new vote once, without revealing the chosen option', async () => {
+    const creator = await createUser();
+    const voter = await createUser();
+    const poll = await createPollViaApi(creator.id, { title: `Long title ${'x'.repeat(230)}` });
+    await cast(poll.id, voter.id, poll.options[1].id).expect(201);
+
+    const sent = await prisma.notification.findMany();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ recipientId: creator.id, actorId: voter.id, pollId: poll.id, type: 'NEW_VOTE' });
+    expect(sent[0].content.startsWith(`${voter.username} voted in your poll "Long title`)).toBe(true);
+    expect(sent[0].content.endsWith('…".')).toBe(true);
+    expect(sent[0].content).not.toContain(poll.options[1].text);
+  });
+
+  it('sends nothing for rejected votes, vote changes or the creator voting in their own poll', async () => {
+    const creator = await createUser();
+    const voter = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await cast(poll.id, creator.id, poll.options[0].id).expect(201);
+    await cast(poll.id, voter.id, randomUUID()).expect(400);
+    expect(await prisma.notification.count()).toBe(0);
+
+    await cast(poll.id, voter.id, poll.options[0].id).expect(201);
+    await cast(poll.id, voter.id, poll.options[0].id).expect(409);
+    await request(app).put(`/api/polls/${poll.id}/vote`).set(auth(voter.id)).send({ optionId: poll.options[1].id }).expect(200);
+    await expirePoll(poll.id);
+    await cast(poll.id, (await createUser()).id, poll.options[0].id).expect(409);
+    expect(await prisma.notification.count()).toBe(1);
+  });
+
+  it('keeps the vote and answers 201 when the notification cannot be stored', async () => {
+    const creator = await createUser();
+    const voter = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    await prisma.$executeRawUnsafe('ALTER TABLE notifications RENAME TO notifications_off');
+    try {
+      await cast(poll.id, voter.id, poll.options[0].id).expect(201);
+    } finally {
+      await prisma.$executeRawUnsafe('ALTER TABLE notifications_off RENAME TO notifications');
+    }
+    expect(logged).toHaveBeenCalled();
+    expect(await assertTalliesMatchVotes(poll.id)).toBe(1);
+  });
+});
+
 describe('PUT /api/polls/:id/vote', () => {
   const change = (pollId: string, userId: string, optionId: string) =>
     request(app).put(`/api/polls/${pollId}/vote`).set(auth(userId)).send({ optionId });

@@ -2,7 +2,8 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
 import type { AuthUser } from '../middlewares/auth';
-import { lockPoll, PollService, TRANSACTION_OPTIONS, type PollDetail } from './poll.service';
+import { NotificationService } from './notification.service';
+import { lockPoll, PollService, shortTitle, TRANSACTION_OPTIONS, type PollDetail } from './poll.service';
 
 export interface CastVoteResult {
   voteId: string;
@@ -34,16 +35,16 @@ export const VotingService = {
    * If any step throws, the whole transaction rolls back, so SUM(vote_count) == COUNT(votes) always holds.
    */
   async castVote(pollId: string, voter: AuthUser, optionId: string): Promise<CastVoteResult> {
-    let voteId: string;
+    let cast: { voteId: string; username: string; creatorId: string; title: string };
     try {
-      voteId = await prisma.$transaction(
+      cast = await prisma.$transaction(
         async (tx) => {
           const poll = await lockPoll(tx, pollId, voter, 'SHARE');
           if (!poll.isOpen) throw Errors.pollClosed();
 
           const vote = await tx.vote.create({
             data: { pollId, userId: voter.id, optionId },
-            select: { id: true },
+            select: { id: true, user: { select: { username: true } } },
           });
 
           await tx.pollOption.update({
@@ -52,7 +53,7 @@ export const VotingService = {
             select: { id: true },
           });
 
-          return vote.id;
+          return { voteId: vote.id, username: vote.user.username, creatorId: poll.creatorId, title: poll.title };
         },
         TRANSACTION_OPTIONS,
       );
@@ -66,9 +67,18 @@ export const VotingService = {
       throw err;
     }
 
+    // Only after the commit: notify() never throws, so a failed notification cannot undo or hide a stored vote.
+    await NotificationService.notify({
+      recipientId: cast.creatorId,
+      actorId: voter.id,
+      pollId,
+      type: 'NEW_VOTE',
+      content: `${cast.username} voted in your poll "${shortTitle(cast.title)}".`,
+    });
+
     // Read back after commit so the response reflects every committed vote, including others'.
     const poll = await PollService.getPollDetail(pollId, voter);
-    return { voteId, optionId, poll };
+    return { voteId: cast.voteId, optionId, poll };
   },
 
   /**
