@@ -1,8 +1,19 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import type { AuthUser } from '../middlewares/auth';
+import type { CreateCommentInput } from '../types/comment.schemas';
 import { Errors } from '../utils/errors';
-import { canViewPoll, databaseNow, isPollOpen, resultsVisibility } from './poll.service';
+import { containsProfanity } from '../utils/profanity';
+import { NotificationService } from './notification.service';
+import {
+  canViewPoll,
+  databaseNow,
+  isPollOpen,
+  lockPoll,
+  resultsVisibility,
+  shortTitle,
+  TRANSACTION_OPTIONS,
+} from './poll.service';
 
 const DELETED_CONTENT = '[deleted]';
 
@@ -91,6 +102,11 @@ function buildTree(rows: CommentRow[], badges: Map<string, VoterBadge>): Comment
   return roots.reverse();
 }
 
+const commentNotFound = () => Errors.notFound('COMMENT_NOT_FOUND', 'Comment not found');
+
+const isForeignKeyViolation = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003';
+
 export const CommentService = {
   /** UC09 — the whole discussion of a poll in a fixed number of queries, whatever its size or depth. */
   async listComments(pollId: string, viewer?: AuthUser): Promise<CommentNode[]> {
@@ -129,5 +145,133 @@ export const CommentService = {
       votes.map(({ userId, option }) => [userId, { optionId: option.id, optionText: option.text }]),
     );
     return buildTree(rows, badges);
+  },
+
+  /**
+   * UC09 — post a comment or a reply. Closed polls still accept discussion, and no vote is required.
+   *
+   * Lock order: poll FOR SHARE, then the parent FOR SHARE. The parent lock makes "reply" and "delete parent"
+   * take turns: a reply is either stored before the deletion or rejected after it.
+   */
+  async createComment(pollId: string, author: AuthUser, input: CreateCommentInput): Promise<CommentNode> {
+    if (containsProfanity(input.content)) {
+      throw Errors.badRequest('INAPPROPRIATE_CONTENT', 'Your comment contains inappropriate language. Please rephrase it.');
+    }
+
+    const { node, poll, parentAuthorId } = await prisma.$transaction(async (tx) => {
+      const poll = await lockPoll(tx, pollId, author, 'SHARE');
+
+      if (input.optionId) {
+        const option = await tx.pollOption.findFirst({ where: { id: input.optionId, pollId }, select: { id: true } });
+        if (!option) throw Errors.invalidOption();
+      }
+
+      let parentAuthorId: string | undefined;
+      if (input.parentId) {
+        const [parent] = await tx.$queryRaw<{ userId: string; available: boolean }[]>`
+          SELECT user_id AS "userId", NOT (is_deleted OR is_hidden) AS available
+          FROM comments WHERE id = ${input.parentId}::uuid AND poll_id = ${pollId}::uuid
+          FOR SHARE`;
+        if (!parent?.available) {
+          throw Errors.badRequest('INVALID_PARENT', 'The comment you are replying to is not available in this poll.');
+        }
+        parentAuthorId = parent.userId;
+      }
+
+      const row = await tx.comment
+        .create({
+          data: {
+            pollId,
+            userId: author.id,
+            content: input.content,
+            optionId: input.optionId,
+            parentId: input.parentId,
+          },
+          select: commentSelect(author.id),
+        })
+        .catch((err: unknown) => {
+          // Poll, option and parent were checked above; only the account itself can be missing.
+          if (isForeignKeyViolation(err)) throw Errors.userNotFound();
+          throw err;
+        });
+
+      const vote = await tx.vote.findUnique({
+        where: { pollId_userId: { pollId, userId: author.id } },
+        select: { option: { select: { id: true, text: true } } },
+      });
+      const badgeAllowed = resultsVisibility(poll, author.id, vote !== null, poll.isOpen) === null;
+      const badge = vote && badgeAllowed ? { optionId: vote.option.id, optionText: vote.option.text } : null;
+      return { node: toNode(row, badge), poll, parentAuthorId };
+    }, TRANSACTION_OPTIONS);
+
+    // After the commit; notify() never throws and skips the author themselves.
+    const common = { actorId: author.id, pollId };
+    const { username } = node.author;
+    const title = shortTitle(poll.title);
+    if (parentAuthorId) {
+      await NotificationService.notify({
+        ...common,
+        recipientId: parentAuthorId,
+        type: 'COMMENT_REPLY',
+        content: `${username} replied to your comment in "${title}".`,
+      });
+    }
+    // A creator who is being replied to already got the more specific message above.
+    if (parentAuthorId !== poll.creatorId) {
+      await NotificationService.notify({
+        ...common,
+        recipientId: poll.creatorId,
+        type: 'NEW_COMMENT',
+        content: `${username} commented on your poll "${title}".`,
+      });
+    }
+    return node;
+  },
+
+  /** UC09 step 8 — soft delete by the author or an admin. Idempotent; replies and moderation evidence are kept. */
+  async deleteComment(commentId: string, user: AuthUser): Promise<void> {
+    const comment = await prisma.comment.findUnique({
+      where: { id: commentId },
+      select: { userId: true, isHidden: true, poll: { select: { isHidden: true, creatorId: true } } },
+    });
+    if (!comment) throw commentNotFound();
+    if (comment.userId !== user.id && user.role !== 'ADMIN') {
+      // Do not confirm the existence of content the user cannot see.
+      if (comment.isHidden || !canViewPoll(comment.poll, user)) throw commentNotFound();
+      throw Errors.forbidden('Only the author of this comment or an administrator can delete it');
+    }
+    await prisma.comment.updateMany({ where: { id: commentId, isDeleted: false }, data: { isDeleted: true } });
+  },
+
+  /**
+   * Toggles the caller's upvote. The comment row lock serialises toggles, so N parallel requests of one user behave
+   * like N consecutive clicks, and the cached counter always equals the number of comment_upvotes rows.
+   * NO KEY UPDATE excludes other toggles and deletion, but not inserts that merely reference the comment.
+   */
+  async toggleUpvote(commentId: string, user: AuthUser): Promise<{ upvoteCount: number; upvotedByMe: boolean }> {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const [comment] = await tx.$queryRaw<{ available: boolean; isHidden: boolean; creatorId: string }[]>`
+          SELECT NOT (c.is_deleted OR c.is_hidden) AS available, p.is_hidden AS "isHidden", p.creator_id AS "creatorId"
+          FROM comments c JOIN polls p ON p.id = c.poll_id
+          WHERE c.id = ${commentId}::uuid
+          FOR NO KEY UPDATE OF c`;
+        if (!comment?.available || !canViewPoll(comment, user)) throw commentNotFound();
+
+        const key = { commentId, userId: user.id };
+        const { count: removed } = await tx.commentUpvote.deleteMany({ where: key });
+        if (removed === 0) await tx.commentUpvote.create({ data: key });
+
+        const { upvoteCount } = await tx.comment.update({
+          where: { id: commentId },
+          data: { upvoteCount: removed === 0 ? { increment: 1 } : { decrement: 1 } },
+          select: { upvoteCount: true },
+        });
+        return { upvoteCount, upvotedByMe: removed === 0 };
+      }, TRANSACTION_OPTIONS);
+    } catch (err) {
+      if (isForeignKeyViolation(err)) throw Errors.userNotFound();
+      throw err;
+    }
   },
 };
