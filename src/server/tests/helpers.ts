@@ -81,3 +81,5 @@ export async function assertTalliesMatchVotes(pollId: string) {
   for (const option of options) expect(option.voteCount).toBe(option._count.votes);
   return options.reduce((sum, option) => sum + option.voteCount, 0);
 }
+
+export const hidePoll = (pollId: string) => prisma.poll.update({ where: { id: pollId }, data: { isHidden: true } });

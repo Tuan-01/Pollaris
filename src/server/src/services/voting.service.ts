@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
 import type { AuthUser } from '../middlewares/auth';
-import { PollService, type PollDetail } from './poll.service';
+import { lockPoll, PollService, TRANSACTION_OPTIONS, type PollDetail } from './poll.service';
 
 export interface CastVoteResult {
   voteId: string;
@@ -24,8 +24,8 @@ export const VotingService = {
    *
    * Everything happens in ONE interactive ACID transaction:
    *   1. Lock the poll row FOR SHARE and check it is open using the DATABASE clock.
-   *      The shared lock lets many voters proceed in parallel, but a future "close poll"
-   *      (SELECT ... FOR UPDATE / UPDATE polls) must wait for in-flight votes, and vice versa.
+   *      The shared lock lets many voters proceed in parallel, but closing the poll
+   *      (SELECT ... FOR UPDATE) must wait for in-flight votes, and vice versa.
    *   2. INSERT the vote. UNIQUE(poll_id, user_id) rejects a second vote by the same user
    *      even when both requests race; the composite FK (option_id, poll_id) rejects an option
    *      from another poll.
@@ -38,13 +38,8 @@ export const VotingService = {
     try {
       voteId = await prisma.$transaction(
         async (tx) => {
-          const rows = await tx.$queryRaw<{ is_open: boolean }[]>`
-            SELECT (status = 'ACTIVE' AND deadline > now()) AS is_open
-            FROM polls
-            WHERE id = ${pollId}::uuid
-            FOR SHARE`;
-          if (rows.length === 0) throw Errors.pollNotFound();
-          if (!rows[0].is_open) throw Errors.pollClosed();
+          const poll = await lockPoll(tx, pollId, voter, 'SHARE');
+          if (!poll.isOpen) throw Errors.pollClosed();
 
           const vote = await tx.vote.create({
             data: { pollId, userId: voter.id, optionId },
@@ -59,11 +54,7 @@ export const VotingService = {
 
           return vote.id;
         },
-        {
-          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-          maxWait: 5_000, // max time waiting for a pooled connection
-          timeout: 10_000, // max duration of the transaction itself
-        },
+        TRANSACTION_OPTIONS,
       );
     } catch (err) {
       if (isUniqueViolation(err)) throw Errors.alreadyVoted();

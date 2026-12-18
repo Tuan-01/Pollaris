@@ -6,6 +6,8 @@ import {
   createPollViaApi,
   createUser,
   expirePoll,
+  hidePoll,
+  inDays,
   prisma,
   resetDb,
   validPollBody,
@@ -372,5 +374,249 @@ describe('GET /api/polls/mine', () => {
     const me = await createUser();
     expect((await request(app).get('/api/polls/mine')).status).toBe(401);
     expect((await request(app).get('/api/polls/mine?status=open').set(auth(me.id))).status).toBe(400);
+  });
+});
+
+const DETAIL_KEYS = [
+  'category', 'commentCount', 'createdAt', 'creator', 'deadline', 'description', 'finalDecision', 'id',
+  'isBookmarked', 'isCreator', 'isOpen', 'myVote', 'options', 'resultPolicy', 'results', 'resultsHiddenReason',
+  'status', 'title', 'visibility',
+];
+
+describe('GET /api/polls/:id (PA5 fields)', () => {
+  it('returns every PollDetail field, with viewer-specific values', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    expect(Object.keys(poll).sort()).toEqual(DETAIL_KEYS);
+    await prisma.bookmark.create({ data: { userId: creator.id, pollId: poll.id } });
+
+    const guest = (await request(app).get(`/api/polls/${poll.id}`)).body.data;
+    expect(Object.keys(guest).sort()).toEqual(DETAIL_KEYS);
+    expect(guest).toMatchObject({ commentCount: 0, isBookmarked: false, isCreator: false, finalDecision: null });
+
+    const own = (await request(app).get(`/api/polls/${poll.id}`).set(auth(creator.id))).body.data;
+    expect(own).toMatchObject({ isBookmarked: true, isCreator: true });
+  });
+
+  it('shows a hidden poll only to its creator and admins; everybody else gets 404 for every action', async () => {
+    const creator = await createUser();
+    const other = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await hidePoll(poll.id);
+    const url = `/api/polls/${poll.id}`;
+
+    expect((await request(app).get(url)).status).toBe(404);
+    expect((await request(app).get(url).set(auth(other.id))).status).toBe(404);
+    expect((await request(app).get(url).set(auth(creator.id))).status).toBe(200);
+    expect((await request(app).get(url).set(auth(other.id, 'ADMIN'))).status).toBe(200);
+
+    const responses = await Promise.all([
+      request(app).patch(url).set(auth(other.id)).send({ description: 'x' }),
+      request(app).patch(`${url}/close`).set(auth(other.id)),
+      request(app).delete(url).set(auth(other.id)),
+      request(app).post(`${url}/vote`).set(auth(other.id)).send({ optionId: poll.options[0].id }),
+    ]);
+    for (const res of responses) {
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('POLL_NOT_FOUND');
+    }
+  });
+});
+
+describe('PATCH /api/polls/:id', () => {
+  const patch = (pollId: string, userId: string, body: object) =>
+    request(app).patch(`/api/polls/${pollId}`).set(auth(userId)).send(body);
+
+  it('lets the creator edit every allowed field while nobody has voted', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const deadline = inDays(1); // earlier than the original 3 days
+    const res = await patch(poll.id, creator.id, {
+      title: '  A completely   new title ',
+      description: 'New context',
+      category: 'GENERAL',
+      deadline,
+    });
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body.data).sort()).toEqual(DETAIL_KEYS);
+    expect(res.body.data).toMatchObject({
+      title: 'A completely new title',
+      description: 'New context',
+      category: 'GENERAL',
+      deadline,
+      options: poll.options,
+    });
+    const cleared = await patch(poll.id, creator.id, { description: '' });
+    expect(cleared.body.data.description).toBeNull();
+    expect(cleared.body.data.title).toBe('A completely new title');
+  });
+
+  it('after a vote: allows description, category and extension; rejects title change and shorter deadline', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await voteAs(poll, [0]);
+
+    const ok = await patch(poll.id, creator.id, {
+      title: 'Which laptop should I buy for university?', // unchanged, e.g. a form that resubmits everything
+      description: 'More context',
+      category: 'LIFESTYLE',
+      deadline: inDays(10),
+    });
+    expect(ok.status).toBe(200);
+    const before = await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } });
+
+    for (const body of [{ title: 'A different question entirely' }, { deadline: inDays(5), description: 'nope' }]) {
+      const res = await patch(poll.id, creator.id, body);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('POLL_HAS_VOTES');
+    }
+    expect(await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).toEqual(before);
+  });
+
+  it('never reopens an expired or closed poll', async () => {
+    const creator = await createUser();
+    const expired = await createPollViaApi(creator.id);
+    await expirePoll(expired.id);
+    const closed = await createPollViaApi(creator.id);
+    await request(app).patch(`/api/polls/${closed.id}/close`).set(auth(creator.id)).expect(200);
+    for (const { id } of [expired, closed]) {
+      const res = await patch(id, creator.id, { deadline: inDays(9) });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('POLL_CLOSED');
+    }
+  });
+
+  it.each([
+    [{}], [{ options: ['A', 'B'] }], [{ status: 'CLOSED' }], [{ creatorId: randomUUID() }], [{ isHidden: false }],
+    [{ finalOptionId: randomUUID() }], [{ title: 'short' }], [{ category: 'X' }], [{ deadline: '2020-01-01' }],
+    [{ deadline: null }], [{ description: 'x'.repeat(1001) }],
+  ])('rejects the body %j (400) and changes nothing', async (body) => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const before = await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } });
+    const res = await patch(poll.id, creator.id, body);
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).toEqual(before);
+  });
+});
+
+describe('creator-only actions', () => {
+  it.each([
+    ['patch', '', { description: 'x' }],
+    ['patch', '/close', undefined],
+  ] as const)('%s %s: 401 guest, 403 other user and admin, 404 unknown poll, 400 bad id', async (method, path, body) => {
+    const creator = await createUser();
+    const other = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const call = (id: string, headers = {}) => request(app)[method](`/api/polls/${id}${path}`).set(headers).send(body);
+
+    expect((await call(poll.id)).status).toBe(401);
+    expect((await call(poll.id, auth(other.id))).status).toBe(403);
+    expect((await call(poll.id, auth(other.id, 'ADMIN'))).status).toBe(403);
+    expect((await call(randomUUID(), auth(creator.id))).status).toBe(404);
+    expect((await call('nope', auth(creator.id))).status).toBe(400);
+    expect((await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).status).toBe('ACTIVE');
+  });
+});
+
+describe('PATCH /api/polls/:id/close', () => {
+  it('closes the poll, blocks further votes and notifies each voter except the creator once', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id, { resultPolicy: 'AFTER_CLOSE' });
+    const voters = await voteAs(poll, [0, 1, 1]);
+    await request(app).post(`/api/polls/${poll.id}/vote`).set(auth(creator.id)).send({ optionId: poll.options[0].id });
+
+    const res = await request(app).patch(`/api/polls/${poll.id}/close`).set(auth(creator.id));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ status: 'CLOSED', isOpen: false, results: { totalVotes: 4 } });
+    expect((await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).closedAt).not.toBeNull();
+
+    const late = await createUser();
+    const vote = await request(app).post(`/api/polls/${poll.id}/vote`).set(auth(late.id)).send({ optionId: poll.options[0].id });
+    expect(vote.body.error.code).toBe('POLL_CLOSED');
+
+    const again = await request(app).patch(`/api/polls/${poll.id}/close`).set(auth(creator.id));
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('POLL_CLOSED');
+
+    const sent = await prisma.notification.findMany({ where: { type: 'POLL_CLOSED' } });
+    expect(sent.map((n) => n.recipientId).sort()).toEqual(voters.map((v) => v.id).sort());
+    expect(sent[0]).toMatchObject({ pollId: poll.id, actorId: creator.id });
+  });
+
+  it('accepts exactly one of many concurrent close requests', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await voteAs(poll, [0, 1]);
+    const statuses = await Promise.all(
+      Array.from({ length: 8 }, async () => (await request(app).patch(`/api/polls/${poll.id}/close`).set(auth(creator.id))).status),
+    );
+    expect(statuses.sort()).toEqual([200, ...Array(7).fill(409)]);
+    expect(await prisma.notification.count({ where: { type: 'POLL_CLOSED' } })).toBe(2);
+  });
+
+  it('rejects closing a poll that already expired (409)', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await expirePoll(poll.id);
+    expect((await request(app).patch(`/api/polls/${poll.id}/close`).set(auth(creator.id))).status).toBe(409);
+  });
+});
+
+describe('DELETE /api/polls/:id', () => {
+  it('removes the poll with everything attached to it, but keeps moderation history and other polls', async () => {
+    const creator = await createUser();
+    const other = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const untouched = await createPollViaApi(creator.id);
+    await voteAs(poll, [0, 1]);
+    await voteAs(untouched, [0]);
+    const comment = await prisma.comment.create({
+      data: { pollId: poll.id, userId: other.id, optionId: poll.options[0].id, content: 'parent' },
+    });
+    await prisma.comment.create({ data: { pollId: poll.id, userId: other.id, parentId: comment.id, content: 'reply' } });
+    await prisma.commentUpvote.create({ data: { commentId: comment.id, userId: creator.id } });
+    await prisma.bookmark.create({ data: { userId: other.id, pollId: poll.id } });
+    await prisma.notification.create({ data: { recipientId: creator.id, pollId: poll.id, type: 'NEW_VOTE', content: 'x' } });
+    await prisma.aIAnalysis.create({ data: { pollId: poll.id, summaryText: 's', prosCons: [], commentCount: 2 } });
+    await prisma.moderationReport.create({
+      data: { reporterId: other.id, targetType: 'POLL', targetId: poll.id, reason: 'SPAM' },
+    });
+    await prisma.poll.update({
+      where: { id: poll.id },
+      data: { status: 'CLOSED', finalOptionId: poll.options[0].id, finalReason: 'r', decidedAt: new Date() },
+    });
+
+    const res = await request(app).delete(`/api/polls/${poll.id}`).set(auth(creator.id));
+    expect(res.status).toBe(204);
+    expect(res.text).toBe('');
+
+    const where = { pollId: poll.id };
+    expect(
+      await Promise.all([
+        prisma.poll.count({ where: { id: poll.id } }),
+        prisma.pollOption.count({ where }),
+        prisma.vote.count({ where }),
+        prisma.comment.count({ where }),
+        prisma.commentUpvote.count(),
+        prisma.bookmark.count({ where }),
+        prisma.notification.count({ where }),
+        prisma.aIAnalysis.count({ where }),
+      ]),
+    ).toEqual(Array(8).fill(0));
+    expect(await prisma.moderationReport.count()).toBe(1);
+    expect(await prisma.vote.count({ where: { pollId: untouched.id } })).toBe(1);
+    expect((await request(app).delete(`/api/polls/${poll.id}`).set(auth(creator.id))).status).toBe(404);
+  });
+
+  it('allows admins, rejects guests (401) and other users (403)', async () => {
+    const creator = await createUser();
+    const other = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    expect((await request(app).delete(`/api/polls/${poll.id}`)).status).toBe(401);
+    expect((await request(app).delete(`/api/polls/${poll.id}`).set(auth(other.id))).status).toBe(403);
+    expect(await prisma.poll.count()).toBe(1);
+    expect((await request(app).delete(`/api/polls/${poll.id}`).set(auth(other.id, 'ADMIN'))).status).toBe(204);
   });
 });

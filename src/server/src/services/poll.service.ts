@@ -2,7 +2,8 @@ import { Prisma, PollStatus, PollVisibility, ResultPolicy } from '@prisma/client
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
 import type { AuthUser } from '../middlewares/auth';
-import type { CreatePollInput, ListPollsQuery, MyPollsQuery } from '../types/poll.schemas';
+import type { CreatePollInput, ListPollsQuery, MyPollsQuery, UpdatePollInput } from '../types/poll.schemas';
+import { NotificationService } from './notification.service';
 
 /** Comments that count as discussion: neither soft-deleted by their author nor hidden by a moderator. */
 const VISIBLE_COMMENT = { isDeleted: false, isHidden: false } satisfies Prisma.CommentWhereInput;
@@ -86,6 +87,66 @@ export async function databaseNow(): Promise<Date> {
 export function isPollOpen(poll: { status: PollStatus; deadline: Date }, now = new Date()): boolean {
   return poll.status === PollStatus.ACTIVE && poll.deadline.getTime() > now.getTime();
 }
+
+export interface LockedPoll {
+  id: string;
+  creatorId: string;
+  title: string;
+  isHidden: boolean;
+  deadline: Date;
+  finalOptionId: string | null;
+  isOpen: boolean;
+  /** Database time, read after the lock was granted. */
+  now: Date;
+}
+
+/**
+ * Locks a poll row for the rest of the transaction. Lock order everywhere: poll, then vote, then options (by id).
+ *   SHARE  — voting: voters do not block each other, but they exclude UPDATE.
+ *   UPDATE — creator actions: wait for in-flight votes and keep new ones out until commit.
+ * clock_timestamp() is evaluated outside the locking CTE, i.e. after any wait for the lock. now() would be the
+ * start of the transaction and could accept a vote that waited past the deadline.
+ * Throws 404 for a missing poll and for a hidden poll the user may not see.
+ */
+export async function lockPoll(
+  tx: Prisma.TransactionClient,
+  pollId: string,
+  user: AuthUser,
+  mode: 'SHARE' | 'UPDATE',
+): Promise<LockedPoll> {
+  const lock = mode === 'SHARE' ? Prisma.sql`FOR SHARE` : Prisma.sql`FOR UPDATE`;
+  const [poll] = await tx.$queryRaw<LockedPoll[]>`
+    WITH locked AS MATERIALIZED (
+      SELECT id, creator_id, title, is_hidden, status, deadline, final_option_id
+      FROM polls WHERE id = ${pollId}::uuid ${lock}
+    )
+    SELECT id, creator_id AS "creatorId", title, is_hidden AS "isHidden", deadline,
+           final_option_id AS "finalOptionId",
+           (status = 'ACTIVE' AND deadline > clock_timestamp()) AS "isOpen",
+           clock_timestamp() AS now
+    FROM locked`;
+  if (!poll || !canViewPoll(poll, user)) throw Errors.pollNotFound();
+  return poll;
+}
+
+async function lockOwnPoll(tx: Prisma.TransactionClient, pollId: string, user: AuthUser): Promise<LockedPoll> {
+  const poll = await lockPoll(tx, pollId, user, 'UPDATE');
+  if (poll.creatorId !== user.id) throw Errors.forbidden('Only the creator of this poll can do this');
+  return poll;
+}
+
+/** Explicit limits for transactions that may queue behind other writers of the same poll. */
+export const TRANSACTION_OPTIONS = {
+  isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+  maxWait: 5_000, // max time waiting for a pooled connection
+  timeout: 10_000, // max duration of the transaction itself
+};
+
+/** Keeps notification texts within 255 characters without cutting off the end of the sentence. */
+export const shortTitle = (title: string) => (title.length > 120 ? `${title.slice(0, 119)}…` : title);
+
+/** Notifications sent at once; more would only queue for a pooled connection and could time out. */
+const NOTIFY_BATCH = 5;
 
 const openPolls = (now: Date) =>
   ({ status: PollStatus.ACTIVE, deadline: { gt: now } }) satisfies Prisma.PollWhereInput;
@@ -286,5 +347,75 @@ export const PollService = {
       include: pollViewInclude(userId),
     });
     return polls.map((poll) => toSummary(poll, userId, now));
+  },
+
+  /**
+   * UC04 A2. The row lock keeps votes out while the rules are checked, so a vote cannot slip in between
+   * "this poll has no votes" and the new title.
+   */
+  async updatePoll(pollId: string, user: AuthUser, input: UpdatePollInput): Promise<PollDetail> {
+    await prisma.$transaction(async (tx) => {
+      const poll = await lockOwnPoll(tx, pollId, user);
+      // Also prevents a later deadline from reopening an expired poll.
+      if (!poll.isOpen) throw Errors.conflict('POLL_CLOSED', 'This poll is closed and can no longer be edited.');
+
+      const changesTitle = input.title !== undefined && input.title !== poll.title;
+      const shortens = input.deadline !== undefined && input.deadline < poll.deadline;
+      if (changesTitle || shortens) {
+        const vote = await tx.vote.findFirst({ where: { pollId }, select: { id: true } });
+        if (vote && changesTitle) {
+          throw Errors.conflict('POLL_HAS_VOTES', 'The title cannot be changed after voting has started.');
+        }
+        if (vote) {
+          throw Errors.conflict('POLL_HAS_VOTES', 'The deadline can only be extended after voting has started.');
+        }
+      }
+
+      const { description, ...rest } = input;
+      await tx.poll.update({
+        where: { id: pollId },
+        data: { ...rest, ...(description !== undefined && { description: description || null }) },
+      });
+    }, TRANSACTION_OPTIONS);
+    return PollService.getPollDetail(pollId, user);
+  },
+
+  /** UC04 A3. Waits for votes in progress, then freezes the tallies; voters are told after the commit. */
+  async closePoll(pollId: string, user: AuthUser): Promise<PollDetail> {
+    const { title, voters } = await prisma.$transaction(async (tx) => {
+      const poll = await lockOwnPoll(tx, pollId, user);
+      // A repeated or concurrent close ends here, so voters are notified exactly once.
+      if (!poll.isOpen) throw Errors.conflict('POLL_CLOSED', 'This poll is already closed.');
+      await tx.poll.update({ where: { id: pollId }, data: { status: PollStatus.CLOSED, closedAt: poll.now } });
+      const voters = await tx.vote.findMany({
+        where: { pollId, userId: { not: user.id } },
+        select: { userId: true },
+      });
+      return { title: poll.title, voters };
+    }, TRANSACTION_OPTIONS);
+
+    const content = `The poll "${shortTitle(title)}" has closed. See the final results.`;
+    for (let i = 0; i < voters.length; i += NOTIFY_BATCH) {
+      await Promise.all(
+        voters.slice(i, i + NOTIFY_BATCH).map(({ userId }) =>
+          NotificationService.notify({ recipientId: userId, actorId: user.id, pollId, type: 'POLL_CLOSED', content }),
+        ),
+      );
+    }
+    return PollService.getPollDetail(pollId, user);
+  },
+
+  /** UC04 A4. Children go with the poll (ON DELETE CASCADE); moderation reports are kept as history. */
+  async deletePoll(pollId: string, user: AuthUser): Promise<void> {
+    const poll = await prisma.poll.findUnique({
+      where: { id: pollId },
+      select: { creatorId: true, isHidden: true },
+    });
+    if (!poll || !canViewPoll(poll, user)) throw Errors.pollNotFound();
+    if (poll.creatorId !== user.id && user.role !== 'ADMIN') {
+      throw Errors.forbidden('Only the creator of this poll or an administrator can delete it');
+    }
+    const { count } = await prisma.poll.deleteMany({ where: { id: pollId } });
+    if (count === 0) throw Errors.pollNotFound(); // deleted by a concurrent request
   },
 };

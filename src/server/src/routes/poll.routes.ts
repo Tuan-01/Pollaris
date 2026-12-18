@@ -9,6 +9,7 @@ import {
   ListPollsQuerySchema,
   MyPollsQuerySchema,
   PollIdParamSchema,
+  UpdatePollSchema,
 } from '../types/poll.schemas';
 import { asyncHandler } from '../utils/asyncHandler';
 
@@ -24,6 +25,23 @@ pollRouter.get('/mine', requireAuth, validate(MyPollsQuerySchema, 'query'), asyn
 pollRouter.get('/bookmarks', requireAuth, asyncHandler(PollController.bookmarks));
 
 pollRouter.get('/:id', optionalAuth, validate(PollIdParamSchema, 'params'), asyncHandler(PollController.getById));
+
+pollRouter.patch(
+  '/:id',
+  requireAuth,
+  validate(PollIdParamSchema, 'params'),
+  validate(UpdatePollSchema),
+  asyncHandler(PollController.update),
+);
+
+pollRouter.patch(
+  '/:id/close',
+  requireAuth,
+  validate(PollIdParamSchema, 'params'),
+  asyncHandler(PollController.close),
+);
+
+pollRouter.delete('/:id', requireAuth, validate(PollIdParamSchema, 'params'), asyncHandler(PollController.remove));
 
 pollRouter.post(
   '/:id/vote',

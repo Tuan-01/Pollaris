@@ -84,6 +84,19 @@ export const CastVoteSchema = z
 
 export type CastVoteInput = z.infer<typeof CastVoteSchema>;
 
+/** Options are deliberately absent: they can never be edited. An empty description clears it. */
+export const UpdatePollSchema = z
+  .object({
+    title: TitleSchema.optional(),
+    description: DescriptionSchema.optional(),
+    category: z.nativeEnum(PollCategory).optional(),
+    deadline: DeadlineSchema.optional(),
+  })
+  .strict()
+  .refine((data) => Object.values(data).some((v) => v !== undefined), 'Provide at least one field to update');
+
+export type UpdatePollInput = z.infer<typeof UpdatePollSchema>;
+
 export const ListPollsQuerySchema = z.object({
   q: safeText
     .trim()
