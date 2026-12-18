@@ -2,6 +2,7 @@ import request from 'supertest';
 import { randomUUID } from 'crypto';
 import {
   app,
+  assertTalliesMatchVotes,
   auth,
   createPollViaApi,
   createUser,
@@ -618,5 +619,143 @@ describe('DELETE /api/polls/:id', () => {
     expect((await request(app).delete(`/api/polls/${poll.id}`).set(auth(other.id))).status).toBe(403);
     expect(await prisma.poll.count()).toBe(1);
     expect((await request(app).delete(`/api/polls/${poll.id}`).set(auth(other.id, 'ADMIN'))).status).toBe(204);
+  });
+});
+
+describe('bookmarks', () => {
+  const save = (pollId: string, userId: string) => request(app).post(`/api/polls/${pollId}/bookmark`).set(auth(userId));
+  const unsave = (pollId: string, userId: string) => request(app).delete(`/api/polls/${pollId}/bookmark`).set(auth(userId));
+  const saved = async (userId: string, role: 'USER' | 'ADMIN' = 'USER') =>
+    (await request(app).get('/api/polls/bookmarks').set(auth(userId, role))).body.data as Record<string, any>[];
+
+  it('saves and removes idempotently (204, empty body), also under concurrency, and per user', async () => {
+    const creator = await createUser();
+    const me = await createUser();
+    const poll = await createPollViaApi(creator.id);
+
+    const adds = await Promise.all(Array.from({ length: 8 }, () => save(poll.id, me.id)));
+    expect(adds.every((r) => r.status === 204 && r.text === '')).toBe(true);
+    await save(poll.id, creator.id).expect(204);
+    expect(await prisma.bookmark.count()).toBe(2);
+    const detail = () => request(app).get(`/api/polls/${poll.id}`).set(auth(me.id));
+    expect((await detail()).body.data.isBookmarked).toBe(true);
+
+    const removes = await Promise.all(Array.from({ length: 8 }, () => unsave(poll.id, me.id)));
+    expect(removes.every((r) => r.status === 204 && r.text === '')).toBe(true);
+    expect((await detail()).body.data.isBookmarked).toBe(false);
+    expect(await saved(me.id)).toEqual([]);
+    expect((await saved(creator.id)).map((p) => p.id)).toEqual([poll.id]);
+  });
+
+  it('lists summaries, latest saved first, including UNLISTED polls opened by link', async () => {
+    const creator = await createUser();
+    const me = await createUser();
+    const first = await createPollViaApi(creator.id, { visibility: 'UNLISTED' });
+    const second = await createPollViaApi(creator.id);
+    await save(second.id, me.id).expect(204);
+    await save(first.id, me.id).expect(204);
+    const list = await saved(me.id);
+    expect(list.map((p) => p.id)).toEqual([first.id, second.id]);
+    expect(Object.keys(list[0]).sort()).toEqual(PUBLIC_SUMMARY_KEYS);
+    expect(list.every((p) => p.isBookmarked)).toBe(true);
+  });
+
+  it('does not expose a moderated poll through bookmarks, yet lets the user remove it', async () => {
+    const creator = await createUser();
+    const me = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await save(poll.id, me.id).expect(204);
+    await save(poll.id, creator.id).expect(204);
+    await hidePoll(poll.id);
+
+    expect(await saved(me.id)).toEqual([]);
+    expect(await saved(me.id, 'ADMIN')).toHaveLength(1);
+    expect(await saved(creator.id)).toHaveLength(1);
+    await unsave(poll.id, me.id).expect(204);
+    await save(poll.id, me.id).expect(404);
+  });
+
+  it('rejects guests (401), unknown polls (404), malformed ids (400) and deleted accounts (401)', async () => {
+    const me = await createUser();
+    const poll = await createPollViaApi(me.id);
+    expect((await request(app).get('/api/polls/bookmarks')).status).toBe(401);
+    expect((await request(app).post(`/api/polls/${poll.id}/bookmark`)).status).toBe(401);
+    expect((await request(app).delete(`/api/polls/${poll.id}/bookmark`)).status).toBe(401);
+    await save(randomUUID(), me.id).expect(404);
+    await save('nope', me.id).expect(400);
+    await save(poll.id, randomUUID()).expect(401);
+  });
+});
+
+describe('POST /api/polls/:id/decision', () => {
+  const decide = (pollId: string, userId: string, body: object) =>
+    request(app).post(`/api/polls/${pollId}/decision`).set(auth(userId)).send(body);
+
+  it('records an option other than the vote leader on an expired poll, without touching the votes', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await voteAs(poll, [0, 0, 1]);
+    await expirePoll(poll.id);
+
+    const res = await decide(poll.id, creator.id, { optionId: poll.options[2].id, reason: '  Fits our budget  ' });
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body.data).sort()).toEqual(DETAIL_KEYS);
+    expect(res.body.data.finalDecision).toEqual({
+      optionId: poll.options[2].id,
+      optionText: poll.options[2].text,
+      reason: 'Fits our budget',
+      decidedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+    });
+    expect(res.body.data.results.options.map((o: { voteCount: number }) => o.voteCount)).toEqual([2, 1, 0]);
+    expect(await assertTalliesMatchVotes(poll.id)).toBe(3);
+
+    const mine = await request(app).get('/api/polls/mine?status=needs_decision').set(auth(creator.id));
+    expect(mine.body.data).toEqual([]);
+    const feed = await request(app).get('/api/polls');
+    expect(feed.body.data[0].hasFinalDecision).toBe(true);
+  });
+
+  it('keeps the first decision when several are submitted at once', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    await request(app).patch(`/api/polls/${poll.id}/close`).set(auth(creator.id)).expect(200);
+
+    const responses = await Promise.all(
+      [0, 1, 2, 0, 1, 2].map((i) => decide(poll.id, creator.id, { optionId: poll.options[i].id, reason: `Reason ${i}` })),
+    );
+    const [winner, ...others] = responses.filter((r) => r.status === 200);
+    expect(others).toEqual([]);
+    expect(responses.filter((r) => r.body.error?.code === 'DECISION_ALREADY_RECORDED')).toHaveLength(5);
+    const row = await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } });
+    expect(row.finalOptionId).toBe(winner.body.data.finalDecision.optionId);
+    expect(row.finalReason).toBe(winner.body.data.finalDecision.reason);
+  });
+
+  it('rejects open polls, foreign options, other users and invalid reasons, saving nothing', async () => {
+    const creator = await createUser();
+    const other = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const foreign = await createPollViaApi(creator.id);
+    const body = { optionId: poll.options[0].id, reason: 'Because' };
+
+    const open = await decide(poll.id, creator.id, body);
+    expect([open.status, open.body.error.code]).toEqual([409, 'POLL_STILL_OPEN']);
+    await expirePoll(poll.id);
+
+    expect((await request(app).post(`/api/polls/${poll.id}/decision`).send(body)).status).toBe(401);
+    expect((await decide(poll.id, other.id, body)).status).toBe(403);
+    expect((await decide(randomUUID(), creator.id, body)).status).toBe(404);
+    for (const optionId of [foreign.options[0].id, randomUUID()]) {
+      const res = await decide(poll.id, creator.id, { ...body, optionId });
+      expect([res.status, res.body.error.code]).toEqual([400, 'INVALID_OPTION']);
+    }
+    for (const reason of [undefined, '', '   ', 'x'.repeat(501)]) {
+      const res = await decide(poll.id, creator.id, { ...body, reason });
+      expect([res.status, res.body.error.code]).toEqual([400, 'VALIDATION_ERROR']);
+    }
+    expect(await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).toMatchObject({
+      finalOptionId: null, finalReason: null, decidedAt: null,
+    });
+    await decide(poll.id, creator.id, { ...body, reason: 'x'.repeat(500) }).expect(200);
   });
 });

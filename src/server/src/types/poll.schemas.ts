@@ -13,6 +13,7 @@ export const POLL_LIMITS = {
   /** And at most this long. */
   maxOpenDays: 365,
   searchMax: 100,
+  decisionReasonMax: 500,
   pageSizeMax: 20,
   /** Bounds OFFSET so a crafted page number cannot force a huge scan. */
   pageMax: 10_000,
@@ -96,6 +97,15 @@ export const UpdatePollSchema = z
   .refine((data) => Object.values(data).some((v) => v !== undefined), 'Provide at least one field to update');
 
 export type UpdatePollInput = z.infer<typeof UpdatePollSchema>;
+
+export const RecordDecisionSchema = z
+  .object({
+    optionId: z.string().uuid('optionId must be a UUID'),
+    reason: safeText.trim().min(1, 'Reason is required').max(POLL_LIMITS.decisionReasonMax),
+  })
+  .strict();
+
+export type RecordDecisionInput = z.infer<typeof RecordDecisionSchema>;
 
 export const ListPollsQuerySchema = z.object({
   q: safeText

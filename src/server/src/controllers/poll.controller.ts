@@ -1,7 +1,13 @@
 import type { Request, Response } from 'express';
 import { BookmarkService } from '../services/bookmark.service';
 import { PollService } from '../services/poll.service';
-import type { CreatePollInput, ListPollsQuery, MyPollsQuery, UpdatePollInput } from '../types/poll.schemas';
+import type {
+  CreatePollInput,
+  ListPollsQuery,
+  MyPollsQuery,
+  RecordDecisionInput,
+  UpdatePollInput,
+} from '../types/poll.schemas';
 
 export const PollController = {
   /** POST /api/polls */
@@ -50,6 +56,23 @@ export const PollController = {
   /** DELETE /api/polls/:id */
   async remove(req: Request, res: Response) {
     await PollService.deletePoll(req.params.id, req.user!);
+    res.status(204).end();
+  },
+
+  /** POST /api/polls/:id/decision */
+  async decide(req: Request, res: Response) {
+    res.json({ data: await PollService.recordDecision(req.params.id, req.user!, req.body as RecordDecisionInput) });
+  },
+
+  /** POST /api/polls/:id/bookmark */
+  async addBookmark(req: Request, res: Response) {
+    await BookmarkService.add(req.params.id, req.user!);
+    res.status(204).end();
+  },
+
+  /** DELETE /api/polls/:id/bookmark */
+  async removeBookmark(req: Request, res: Response) {
+    await BookmarkService.remove(req.params.id, req.user!.id);
     res.status(204).end();
   },
 };

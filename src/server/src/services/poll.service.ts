@@ -2,7 +2,13 @@ import { Prisma, PollStatus, PollVisibility, ResultPolicy } from '@prisma/client
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
 import type { AuthUser } from '../middlewares/auth';
-import type { CreatePollInput, ListPollsQuery, MyPollsQuery, UpdatePollInput } from '../types/poll.schemas';
+import type {
+  CreatePollInput,
+  ListPollsQuery,
+  MyPollsQuery,
+  RecordDecisionInput,
+  UpdatePollInput,
+} from '../types/poll.schemas';
 import { NotificationService } from './notification.service';
 
 /** Comments that count as discussion: neither soft-deleted by their author nor hidden by a moderator. */
@@ -402,6 +408,29 @@ export const PollService = {
         ),
       );
     }
+    return PollService.getPollDetail(pollId, user);
+  },
+
+  /**
+   * UC11. The decision may differ from the vote leader and never touches votes or tallies. It is recorded once:
+   * the specification defines no way to replace it, so a later request must not silently rewrite it.
+   */
+  async recordDecision(pollId: string, user: AuthUser, input: RecordDecisionInput): Promise<PollDetail> {
+    await prisma.$transaction(async (tx) => {
+      const poll = await lockOwnPoll(tx, pollId, user);
+      if (poll.isOpen) {
+        throw Errors.conflict('POLL_STILL_OPEN', 'A final decision can only be recorded after voting has ended.');
+      }
+      if (poll.finalOptionId) {
+        throw Errors.conflict('DECISION_ALREADY_RECORDED', 'A final decision has already been recorded for this poll.');
+      }
+      const option = await tx.pollOption.findFirst({ where: { id: input.optionId, pollId }, select: { id: true } });
+      if (!option) throw Errors.invalidOption();
+      await tx.poll.update({
+        where: { id: pollId },
+        data: { finalOptionId: option.id, finalReason: input.reason, decidedAt: poll.now },
+      });
+    }, TRANSACTION_OPTIONS);
     return PollService.getPollDetail(pollId, user);
   },
 
