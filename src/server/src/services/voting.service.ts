@@ -70,4 +70,51 @@ export const VotingService = {
     const poll = await PollService.getPollDetail(pollId, voter);
     return { voteId, optionId, poll };
   },
+
+  /**
+   * UC08 — replace an existing vote while the poll is open.
+   *
+   * One ACID transaction, locking in the global order poll -> vote -> options (by id):
+   *   1. Poll FOR SHARE: the poll cannot close halfway; other voters are not blocked.
+   *   2. The voter's own vote FOR UPDATE: parallel changes by the same user run one after another, and each one
+   *      reads the option that is really stored, so the right tally is decremented.
+   *   3. Both option rows, sorted by id: users switching A -> B and B -> A at the same time cannot deadlock.
+   *   4. Update the vote in place and move one unit between the tallies with atomic increments.
+   * The vote row keeps its id and created_at, so the number of voters and "votes in the last 24 hours" do not change.
+   */
+  async changeVote(pollId: string, voter: AuthUser, optionId: string): Promise<CastVoteResult> {
+    const voteId = await prisma.$transaction(async (tx) => {
+      const poll = await lockPoll(tx, pollId, voter, 'SHARE');
+      if (!poll.isOpen) throw Errors.pollClosed();
+
+      const [vote] = await tx.$queryRaw<{ id: string; optionId: string }[]>`
+        SELECT id, option_id AS "optionId" FROM votes
+        WHERE poll_id = ${pollId}::uuid AND user_id = ${voter.id}::uuid
+        FOR UPDATE`;
+      if (!vote) throw Errors.notFound('NO_EXISTING_VOTE', 'You have not voted in this poll yet.');
+      if (vote.optionId === optionId) return vote.id; // unchanged (UC08 A4)
+
+      const options = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM poll_options
+        WHERE poll_id = ${pollId}::uuid AND id IN (${vote.optionId}::uuid, ${optionId}::uuid)
+        ORDER BY id
+        FOR NO KEY UPDATE`;
+      if (!options.some((option) => option.id === optionId)) throw Errors.invalidOption();
+
+      await tx.vote.update({ where: { id: vote.id }, data: { optionId }, select: { id: true } });
+      await tx.pollOption.update({
+        where: { id: vote.optionId },
+        data: { voteCount: { decrement: 1 } },
+        select: { id: true },
+      });
+      await tx.pollOption.update({
+        where: { id: optionId },
+        data: { voteCount: { increment: 1 } },
+        select: { id: true },
+      });
+      return vote.id;
+    }, TRANSACTION_OPTIONS);
+
+    return { voteId, optionId, poll: await PollService.getPollDetail(pollId, voter) };
+  },
 };

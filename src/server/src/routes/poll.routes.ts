@@ -65,3 +65,11 @@ pollRouter.post(
   validate(CastVoteSchema),
   asyncHandler(VoteController.cast),
 );
+
+pollRouter.put(
+  '/:id/vote',
+  requireAuth,
+  validate(PollIdParamSchema, 'params'),
+  validate(CastVoteSchema),
+  asyncHandler(VoteController.change),
+);

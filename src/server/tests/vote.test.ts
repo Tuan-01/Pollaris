@@ -1,7 +1,18 @@
 import request from 'supertest';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
-import { app, auth, createPollViaApi, createUser, prisma, resetDb } from './helpers';
+import {
+  app,
+  assertTalliesMatchVotes,
+  auth,
+  createPollViaApi,
+  createUser,
+  expirePoll,
+  hidePoll,
+  prisma,
+  resetDb,
+  voteAs,
+} from './helpers';
 
 beforeEach(resetDb);
 afterAll(() => prisma.$disconnect());
@@ -76,7 +87,7 @@ describe('POST /api/polls/:id/vote', () => {
     const poll = await createPollViaApi(creator.id);
     // castVote checks `deadline > now()` with the DATABASE clock, so the expired deadline is derived from that
     // same clock. Using the app clock (Date.now()) made the test depend on app/DB clock agreement.
-    await prisma.$executeRaw`UPDATE polls SET deadline = now() - interval '1 second' WHERE id = ${poll.id}::uuid`;
+    await expirePoll(poll.id);
 
     const res = await request(app).post(`/api/polls/${poll.id}/vote`).set(auth(creator.id)).send({ optionId: poll.options[0].id });
     expect(res.status).toBe(409);
@@ -110,6 +121,87 @@ describe('POST /api/polls/:id/vote', () => {
     const res = await request(app).post(`/api/polls/${poll.id}/vote`).set(auth(randomUUID())).send({ optionId: poll.options[0].id });
     expect(res.status).toBe(401);
     expect(await tallies(poll.id)).toEqual([0, 0, 0]);
+  });
+});
+
+describe('PUT /api/polls/:id/vote', () => {
+  const change = (pollId: string, userId: string, optionId: string) =>
+    request(app).put(`/api/polls/${pollId}/vote`).set(auth(userId)).send({ optionId });
+
+  it('moves the vote: same vote id and creation time, same number of voters, tallies follow', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id, { resultPolicy: 'AFTER_VOTE' });
+    const [voter] = await voteAs(poll, [0, 0, 1]);
+    const before = await prisma.vote.findFirstOrThrow({ where: { userId: voter.id } });
+
+    const res = await change(poll.id, voter.id, poll.options[2].id);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      voteId: before.id,
+      optionId: poll.options[2].id,
+      poll: { id: poll.id, myVote: poll.options[2].id, results: { totalVotes: 3 } },
+    });
+    expect(await tallies(poll.id)).toEqual([1, 1, 1]);
+    expect(await assertTalliesMatchVotes(poll.id)).toBe(3);
+    const after = await prisma.vote.findFirstOrThrow({ where: { userId: voter.id } });
+    expect(after).toMatchObject({ id: before.id, createdAt: before.createdAt, optionId: poll.options[2].id });
+  });
+
+  it('treats the same option as a successful no-op', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const [voter] = await voteAs(poll, [1]);
+    const before = await prisma.vote.findFirstOrThrow({ where: { userId: voter.id } });
+    const res = await change(poll.id, voter.id, poll.options[1].id);
+    expect([res.status, res.body.data.voteId]).toEqual([200, before.id]);
+    expect(await tallies(poll.id)).toEqual([0, 1, 0]);
+    expect(await prisma.vote.findFirstOrThrow({ where: { userId: voter.id } })).toEqual(before);
+  });
+
+  it('returns 404 NO_EXISTING_VOTE when the user has not voted, and creates nothing', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const res = await change(poll.id, creator.id, poll.options[0].id);
+    expect([res.status, res.body.error.code]).toEqual([404, 'NO_EXISTING_VOTE']);
+    expect(await prisma.vote.count()).toBe(0);
+  });
+
+  it('rejects options of another poll and unknown options, keeping the original vote', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const foreign = await createPollViaApi(creator.id);
+    const [voter] = await voteAs(poll, [0]);
+    for (const optionId of [foreign.options[0].id, randomUUID()]) {
+      const res = await change(poll.id, voter.id, optionId);
+      expect([res.status, res.body.error.code]).toEqual([400, 'INVALID_OPTION']);
+    }
+    expect(await tallies(poll.id)).toEqual([1, 0, 0]);
+    expect(await tallies(foreign.id)).toEqual([0, 0, 0]);
+    expect((await prisma.vote.findFirstOrThrow({ where: { userId: voter.id } })).optionId).toBe(poll.options[0].id);
+  });
+
+  it('rejects changes on closed, expired and hidden polls', async () => {
+    const creator = await createUser();
+    const poll = await createPollViaApi(creator.id);
+    const [voter] = await voteAs(poll, [0]);
+    await hidePoll(poll.id);
+    expect((await change(poll.id, voter.id, poll.options[1].id)).body.error.code).toBe('POLL_NOT_FOUND');
+    await prisma.poll.update({ where: { id: poll.id }, data: { isHidden: false } });
+    await expirePoll(poll.id);
+    const expired = await change(poll.id, voter.id, poll.options[1].id);
+    expect([expired.status, expired.body.error.code]).toEqual([409, 'POLL_CLOSED']);
+    await prisma.poll.update({ where: { id: poll.id }, data: { status: 'CLOSED', deadline: new Date(Date.now() + 1e8) } });
+    expect((await change(poll.id, voter.id, poll.options[1].id)).body.error.code).toBe('POLL_CLOSED');
+    expect(await tallies(poll.id)).toEqual([1, 0, 0]);
+  });
+
+  it('rejects guests (401), unknown polls (404) and malformed input (400)', async () => {
+    const user = await createUser();
+    const id = randomUUID();
+    expect((await request(app).put(`/api/polls/${id}/vote`).send({ optionId: id })).status).toBe(401);
+    expect((await change(id, user.id, id)).status).toBe(404);
+    expect((await change(id, user.id, 'nope')).status).toBe(400);
+    expect((await change('nope', user.id, id)).status).toBe(400);
   });
 });
 
