@@ -99,6 +99,7 @@ export interface LockedPoll {
   creatorId: string;
   title: string;
   isHidden: boolean;
+  resultPolicy: ResultPolicy;
   deadline: Date;
   finalOptionId: string | null;
   isOpen: boolean;
@@ -107,7 +108,8 @@ export interface LockedPoll {
 }
 
 /**
- * Locks a poll row for the rest of the transaction. Lock order everywhere: poll, then vote, then options (by id).
+ * Locks a poll row for the rest of the transaction. Lock order everywhere: poll, then vote or comment,
+ * then options (by id).
  *   SHARE  — voting: voters do not block each other, but they exclude UPDATE.
  *   UPDATE — creator actions: wait for in-flight votes and keep new ones out until commit.
  * clock_timestamp() is evaluated outside the locking CTE, i.e. after any wait for the lock. now() would be the
@@ -123,10 +125,11 @@ export async function lockPoll(
   const lock = mode === 'SHARE' ? Prisma.sql`FOR SHARE` : Prisma.sql`FOR UPDATE`;
   const [poll] = await tx.$queryRaw<LockedPoll[]>`
     WITH locked AS MATERIALIZED (
-      SELECT id, creator_id, title, is_hidden, status, deadline, final_option_id
+      SELECT id, creator_id, title, is_hidden, result_policy, status, deadline, final_option_id
       FROM polls WHERE id = ${pollId}::uuid ${lock}
     )
-    SELECT id, creator_id AS "creatorId", title, is_hidden AS "isHidden", deadline,
+    SELECT id, creator_id AS "creatorId", title, is_hidden AS "isHidden",
+           result_policy AS "resultPolicy", deadline,
            final_option_id AS "finalOptionId",
            (status = 'ACTIVE' AND deadline > clock_timestamp()) AS "isOpen",
            clock_timestamp() AS now
@@ -183,8 +186,9 @@ export function computeResults(options: { id: string; voteCount: number }[]): Po
   };
 }
 
-function resultsVisibility(
-  poll: PollView,
+/** Why the viewer may not see how people voted, or null when they may. Also governs voter badges on comments. */
+export function resultsVisibility(
+  poll: { creatorId: string; resultPolicy: ResultPolicy },
   viewerId: string | undefined,
   hasVoted: boolean,
   open: boolean,
