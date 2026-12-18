@@ -57,9 +57,12 @@ export async function createPollViaApi(creatorId: string, overrides: Record<stri
   };
 }
 
-/** Lets the deadline pass without closing the poll. Uses the database clock, which is what the API trusts. */
+/**
+ * Lets the deadline pass without closing the poll. Uses the database clock, which is what the API trusts, with a
+ * wide margin: the clock of a WSL or VM database can step back by a minute or more while a test runs.
+ */
 export async function expirePoll(pollId: string) {
-  await prisma.$executeRaw`UPDATE polls SET deadline = now() - interval '1 second' WHERE id = ${pollId}::uuid`;
+  await prisma.$executeRaw`UPDATE polls SET deadline = now() - interval '1 hour' WHERE id = ${pollId}::uuid`;
 }
 
 /** Casts votes through the API, one new user per entry; each entry is an option index. */
@@ -83,3 +86,17 @@ export async function assertTalliesMatchVotes(pollId: string) {
 }
 
 export const hidePoll = (pollId: string) => prisma.poll.update({ where: { id: pollId }, data: { isHidden: true } });
+
+/**
+ * Database time that ignores short forward spikes of the database clock (seen on WSL). Needed only where a test sets
+ * a deadline close to the present; everything else can use expirePoll.
+ */
+export async function steadyDatabaseNow(): Promise<Date> {
+  let offset = Infinity;
+  for (let i = 0; i < 8; i++) {
+    const [{ now }] = await prisma.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+    offset = Math.min(offset, now.getTime() - performance.now());
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return new Date(offset + performance.now());
+}

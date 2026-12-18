@@ -14,6 +14,7 @@ import {
   createUsers,
   prisma,
   resetDb,
+  steadyDatabaseNow,
   voteAs,
 } from './helpers';
 
@@ -186,7 +187,8 @@ describe('changing votes (UC08)', () => {
     const poll = await createPollViaApi(creator.id);
     const [voter] = await voteAs(poll, [0]);
     const late = await createUser();
-    await prisma.$executeRaw`UPDATE polls SET deadline = clock_timestamp() + interval '1 second' WHERE id = ${poll.id}::uuid`;
+    const deadline = new Date((await steadyDatabaseNow()).getTime() + 1000);
+    await prisma.poll.update({ where: { id: poll.id }, data: { deadline } });
 
     let pending: Promise<request.Response[]> | undefined;
     await prisma.$transaction(async (tx) => {
