@@ -17,6 +17,9 @@ import {
 
 const DELETED_CONTENT = '[deleted]';
 
+/** Far beyond any real conversation, far below the depth at which JSON.stringify overflows the stack. */
+const MAX_DEPTH = 100;
+
 interface VoterBadge {
   optionId: string;
   optionText: string;
@@ -71,6 +74,20 @@ function toNode(row: CommentRow, voterBadge: VoterBadge | null): CommentNode {
   };
 }
 
+/** Lists replies nested deeper than MAX_DEPTH flat, oldest first, under their ancestor on the last level. */
+function limitDepth(roots: CommentNode[]): void {
+  let level = roots;
+  for (let depth = 1; depth < MAX_DEPTH; depth++) level = level.flatMap((node) => node.replies);
+  for (const node of level) {
+    const descendants = [...node.replies];
+    for (const reply of descendants) {
+      for (const nested of reply.replies) descendants.push(nested); // also visited by the loop above
+      reply.replies = [];
+    }
+    node.replies = descendants.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+}
+
 /**
  * Links the rows (oldest first) into a tree: newest threads first, replies in conversation order.
  * Comments hidden by a moderator are left out, but not the replies below them: those move up to the nearest
@@ -99,6 +116,7 @@ function buildTree(rows: CommentRow[], badges: Map<string, VoterBadge>): Comment
     const node = nodes.get(row.id);
     if (node) (visibleParent(row)?.replies ?? roots).push(node);
   }
+  limitDepth(roots);
   return roots.reverse();
 }
 

@@ -227,6 +227,30 @@ describe('GET /api/polls/:id/comments', () => {
     }
   });
 
+  it('survives an abusively long reply chain without losing a comment', async () => {
+    const { id: userId } = await createUser();
+    const poll = await createPollViaApi(userId);
+    const ids = Array.from({ length: 5000 }, () => randomUUID());
+    for (let start = 0; start < ids.length; start += 1000) {
+      await prisma.comment.createMany({
+        data: ids.slice(start, start + 1000).map((id, i) => ({
+          id,
+          pollId: poll.id,
+          userId,
+          content: `${start + i}`,
+          parentId: ids[start + i - 1] ?? null,
+          createdAt: new Date(Date.parse('2026-01-01T00:00:00Z') + (start + i) * 1000),
+        })),
+      });
+    }
+    const tree = await getTree(poll.id);
+    // Chain order is preserved: first down the nested levels, then through the flat list.
+    expect(flatten(tree).map((n) => n.content)).toEqual(ids.map((_, i) => String(i)));
+    let depth = 0;
+    for (let level = tree; level.length; level = level.flatMap((n) => n.replies)) depth++;
+    expect(depth).toBe(101);
+  });
+
   it('survives circular parents in corrupt data', async () => {
     const { id: userId } = await createUser();
     const poll = await createPollViaApi(userId);
