@@ -1,7 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { Errors } from '../utils/errors';
-import { PollService, type PollDetail } from './poll.service';
+import type { AuthUser } from '../middlewares/auth';
+import { NotificationService } from './notification.service';
+import { lockPoll, PollService, shortTitle, TRANSACTION_OPTIONS, type PollDetail } from './poll.service';
 
 export interface CastVoteResult {
   voteId: string;
@@ -23,8 +25,8 @@ export const VotingService = {
    *
    * Everything happens in ONE interactive ACID transaction:
    *   1. Lock the poll row FOR SHARE and check it is open using the DATABASE clock.
-   *      The shared lock lets many voters proceed in parallel, but a future "close poll"
-   *      (SELECT ... FOR UPDATE / UPDATE polls) must wait for in-flight votes, and vice versa.
+   *      The shared lock lets many voters proceed in parallel, but closing the poll
+   *      (SELECT ... FOR UPDATE) must wait for in-flight votes, and vice versa.
    *   2. INSERT the vote. UNIQUE(poll_id, user_id) rejects a second vote by the same user
    *      even when both requests race; the composite FK (option_id, poll_id) rejects an option
    *      from another poll.
@@ -32,22 +34,17 @@ export const VotingService = {
    *      Row-level locking on the option row means concurrent increments never lose updates.
    * If any step throws, the whole transaction rolls back, so SUM(vote_count) == COUNT(votes) always holds.
    */
-  async castVote(pollId: string, userId: string, optionId: string): Promise<CastVoteResult> {
-    let voteId: string;
+  async castVote(pollId: string, voter: AuthUser, optionId: string): Promise<CastVoteResult> {
+    let cast: { voteId: string; username: string; creatorId: string; title: string };
     try {
-      voteId = await prisma.$transaction(
+      cast = await prisma.$transaction(
         async (tx) => {
-          const rows = await tx.$queryRaw<{ is_open: boolean }[]>`
-            SELECT (status = 'ACTIVE' AND deadline > now()) AS is_open
-            FROM polls
-            WHERE id = ${pollId}::uuid
-            FOR SHARE`;
-          if (rows.length === 0) throw Errors.pollNotFound();
-          if (!rows[0].is_open) throw Errors.pollClosed();
+          const poll = await lockPoll(tx, pollId, voter, 'SHARE');
+          if (!poll.isOpen) throw Errors.pollClosed();
 
           const vote = await tx.vote.create({
-            data: { pollId, userId, optionId },
-            select: { id: true },
+            data: { pollId, userId: voter.id, optionId },
+            select: { id: true, user: { select: { username: true } } },
           });
 
           await tx.pollOption.update({
@@ -56,13 +53,9 @@ export const VotingService = {
             select: { id: true },
           });
 
-          return vote.id;
+          return { voteId: vote.id, username: vote.user.username, creatorId: poll.creatorId, title: poll.title };
         },
-        {
-          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-          maxWait: 5_000, // max time waiting for a pooled connection
-          timeout: 10_000, // max duration of the transaction itself
-        },
+        TRANSACTION_OPTIONS,
       );
     } catch (err) {
       if (isUniqueViolation(err)) throw Errors.alreadyVoted();
@@ -74,8 +67,64 @@ export const VotingService = {
       throw err;
     }
 
+    // Only after the commit: notify() never throws, so a failed notification cannot undo or hide a stored vote.
+    await NotificationService.notify({
+      recipientId: cast.creatorId,
+      actorId: voter.id,
+      pollId,
+      type: 'NEW_VOTE',
+      content: `${cast.username} voted in your poll "${shortTitle(cast.title)}".`,
+    });
+
     // Read back after commit so the response reflects every committed vote, including others'.
-    const poll = await PollService.getPollDetail(pollId, userId);
-    return { voteId, optionId, poll };
+    const poll = await PollService.getPollDetail(pollId, voter);
+    return { voteId: cast.voteId, optionId, poll };
+  },
+
+  /**
+   * UC08 — replace an existing vote while the poll is open.
+   *
+   * One ACID transaction, locking in the global order poll -> vote -> options (by id):
+   *   1. Poll FOR SHARE: the poll cannot close halfway; other voters are not blocked.
+   *   2. The voter's own vote FOR UPDATE: parallel changes by the same user run one after another, and each one
+   *      reads the option that is really stored, so the right tally is decremented.
+   *   3. Both option rows, sorted by id: users switching A -> B and B -> A at the same time cannot deadlock.
+   *   4. Update the vote in place and move one unit between the tallies with atomic increments.
+   * The vote row keeps its id and created_at, so the number of voters and "votes in the last 24 hours" do not change.
+   */
+  async changeVote(pollId: string, voter: AuthUser, optionId: string): Promise<CastVoteResult> {
+    const voteId = await prisma.$transaction(async (tx) => {
+      const poll = await lockPoll(tx, pollId, voter, 'SHARE');
+      if (!poll.isOpen) throw Errors.pollClosed();
+
+      const [vote] = await tx.$queryRaw<{ id: string; optionId: string }[]>`
+        SELECT id, option_id AS "optionId" FROM votes
+        WHERE poll_id = ${pollId}::uuid AND user_id = ${voter.id}::uuid
+        FOR UPDATE`;
+      if (!vote) throw Errors.notFound('NO_EXISTING_VOTE', 'You have not voted in this poll yet.');
+      if (vote.optionId === optionId) return vote.id; // unchanged (UC08 A4)
+
+      const options = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM poll_options
+        WHERE poll_id = ${pollId}::uuid AND id IN (${vote.optionId}::uuid, ${optionId}::uuid)
+        ORDER BY id
+        FOR NO KEY UPDATE`;
+      if (!options.some((option) => option.id === optionId)) throw Errors.invalidOption();
+
+      await tx.vote.update({ where: { id: vote.id }, data: { optionId }, select: { id: true } });
+      await tx.pollOption.update({
+        where: { id: vote.optionId },
+        data: { voteCount: { decrement: 1 } },
+        select: { id: true },
+      });
+      await tx.pollOption.update({
+        where: { id: optionId },
+        data: { voteCount: { increment: 1 } },
+        select: { id: true },
+      });
+      return vote.id;
+    }, TRANSACTION_OPTIONS);
+
+    return { voteId, optionId, poll: await PollService.getPollDetail(pollId, voter) };
   },
 };
