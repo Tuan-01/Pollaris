@@ -1,0 +1,95 @@
+name: Pollaris CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pollaris-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Backend - Typecheck, Build & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pollaris
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: pollaris_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pollaris -d pollaris_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://pollaris:ci-only-password@localhost:5432/pollaris_test?schema=public&connection_limit=20
+      JWT_SECRET: ci-only-not-a-production-secret-at-least-32-characters
+      CORS_ORIGIN: http://localhost:3000
+      GEMINI_API_KEY: ""
+    defaults:
+      run:
+        working-directory: src/server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/server/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Generate Prisma client
+        run: npx prisma generate
+      - name: Apply migrations to isolated test database
+        run: npx prisma migrate deploy
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build server
+        run: npm run build
+      - name: Execute Jest tests and report coverage
+        run: npm test -- --coverage
+
+  client:
+    name: Frontend - Typecheck & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        working-directory: src/client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/client/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build client
+        run: npm run build
