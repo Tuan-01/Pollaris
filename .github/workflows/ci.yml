@@ -93,7 +93,7 @@ jobs:
         run: npm run typecheck
       - name: Build client
         run: npm run build
-
+        
   deploy-vercel:
     name: Frontend - Deploy to Vercel
     runs-on: ubuntu-latest
