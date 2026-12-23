@@ -5,6 +5,7 @@ import { generateJson } from '../lib/gemini';
 import { Errors } from '../utils/errors';
 import { compareSchema, summarySchema, suggestionSchema, type CriteriaInput, type SuggestInput } from '../types/ai.schemas';
 import { cleanText, uniqueComments, evidencePrompt, summaryInstruction, comparisonInstruction } from './ai.prompt';
+import { NotificationService } from './notification.service';
 import { z } from 'zod';
 
 type Status = 'OK' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
@@ -89,6 +90,18 @@ export const AIService = {
         pollId, summaryText: result.summary, prosCons: { version: 1, context, comments: fingerprints, items: result.prosCons },
         sentimentScore: result.sentimentScore, missingInformation: result.missingInformation, commentCount: comments.length,
       } });
+      try {
+        const shortTitle = poll.title.length > 80 ? `${poll.title.slice(0, 77)}...` : poll.title;
+        await NotificationService.notify({
+          recipientId: poll.creatorId,
+          actorId: viewerId && viewerId !== poll.creatorId ? viewerId : undefined,
+          pollId,
+          type: 'AI_READY',
+          content: `AI decision summary is ready for "${shortTitle}".`,
+        });
+      } catch {
+        // Notification failure must never affect the AI summary response.
+      }
       return { status: 'OK' as const, ...result, basedOnComments: comments.length, cached: false, generatedAt: saved.generatedAt.toISOString() };
     } catch {
       return summaryFallback('UNAVAILABLE', comments.length);
