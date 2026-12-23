@@ -103,7 +103,8 @@ export const AIService = {
         // Notification failure must never affect the AI summary response.
       }
       return { status: 'OK' as const, ...result, basedOnComments: comments.length, cached: false, generatedAt: saved.generatedAt.toISOString() };
-    } catch {
+    } catch (err) {
+      if (env.NODE_ENV !== 'test') console.error('[AIService.summarize]', err);
       return summaryFallback('UNAVAILABLE', comments.length);
     }
   },
@@ -121,7 +122,10 @@ export const AIService = {
       const fresh = await loadEvidence(pollId, viewerId, isAdmin);
       if (!comments.every(c => fresh.comments.some(n => hash(n) === hash(c)))) return fallback('UNAVAILABLE');
       return { status: 'OK' as const, ...result, disclaimer };
-    } catch { return fallback('UNAVAILABLE'); }
+    } catch (err) {
+      if (env.NODE_ENV !== 'test') console.error('[AIService.compare]', err);
+      return fallback('UNAVAILABLE');
+    }
   },
   async suggest(input: SuggestInput) {
     try {
@@ -133,6 +137,9 @@ export const AIService = {
         const key = o.toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true;
       });
       return { status: 'OK' as const, ...result };
-    } catch { return { status: 'UNAVAILABLE' as const, refinedTitle: null, suggestedDescription: null, suggestedOptions: [] }; }
+    } catch (err) {
+      if (env.NODE_ENV !== 'test') console.error('[AIService.suggest]', err);
+      return { status: 'UNAVAILABLE' as const, refinedTitle: null, suggestedDescription: null, suggestedOptions: [] };
+    }
   },
 };
