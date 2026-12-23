@@ -63,8 +63,10 @@ jobs:
         run: npm run typecheck
       - name: Build server
         run: npm run build
-      - name: Execute Jest tests and report coverage
-        run: npm test -- --coverage
+      - name: Run Backend Unit Tests & Coverage (>= 80% Statements)
+        run: npm run test:unit:coverage
+      - name: Run Backend Integration & Concurrency Tests
+        run: npm run test:integration
 
   client:
     name: Frontend - Typecheck & Build
@@ -91,6 +93,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Run Frontend Unit Tests & Coverage (>= 80% Statements)
+        run: npm run test:coverage
       - name: Build client
         run: npm run build
         

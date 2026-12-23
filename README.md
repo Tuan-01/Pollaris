@@ -31,7 +31,10 @@ Pollaris is a full-stack community polling and decision-making web application t
 - **Database & ORM**: PostgreSQL 16, Prisma 5 (enforcing vote uniqueness, non-negative tallies, and referential integrity at DB level)
 - **Authentication**: `bcryptjs` password hashing (10 salt rounds) + `jsonwebtoken` (`HS256`, 24h expiry)
 - **AI Integration**: `@google/generative-ai` (Google Gemini API, optional locally — degrades gracefully to `UNAVAILABLE`)
-- **Testing**: Jest + Supertest + `ts-jest` (unit, integration, and concurrency test suites against an isolated test DB)
+- **Testing**:
+  - Backend Unit & Integration: Jest + Supertest + `ts-jest` (isolated mocked unit suite + PostgreSQL integration/concurrency suite) + Backend Testing Agent
+  - Frontend Unit: Vitest + React Testing Library + `@vitest/coverage-v8` + Frontend Testing Agent
+  - System / UI E2E & Coverage: Playwright (74 scenarios across UC01–UC13), Functional Coverage Mapper, and `c8` (`NODE_V8_COVERAGE`) instrumented backend coverage
 
 ---
 
@@ -128,41 +131,60 @@ npm run dev
 ```
 Open `http://localhost:3000` in your browser.
 
-### 6. Run Typecheck, Tests & Production Builds
+### 6. Automated Testing, Testing Agents & Code Coverage (PA5)
 
-**Backend (`src/server`):**
-Make sure `db-test` (port `5433`) is running and migrated (or Prisma migrations applied to the test DB), then run:
+All automated test suites, testing agents, and coverage reports are runnable with single commands. Unit test coverage and system test coverage are measured and reported separately, with a **≥ 80% statement coverage** gate (and **≥ 80% functional coverage** across all 13 Use Cases).
 
+| Test Layer | Single Command (PowerShell / Bash) | DB / Server Required? | Report Output Path |
+|---|---|---|---|
+| **Backend Unit Tests & Coverage** | `cd src/server; npm run test:unit:coverage` | No (fully mocked Prisma & Gemini) | `src/server/coverage/unit-server/` |
+| **Backend Unit Testing Agent** | `cd src/server; npm run test:agent` | No (supports `-- --generate-missing`) | `src/server/coverage/unit-server/agent-summary.json` |
+| **Backend Integration & Concurrency** | `cd src/server; npm run test:integration` | Yes (`db-test` on `:5433`) | Terminal output |
+| **Frontend Unit Tests & Coverage** | `cd src/client; npm run test:coverage` | No (`jsdom` + mocked API/Router) | `src/client/coverage/unit-client/` |
+| **Frontend Unit Testing Agent** | `cd src/client; npm run test:agent` | No (supports `-- --generate-missing`) | `src/client/coverage/unit-client/agent-summary.json` |
+| **System / UI Tests (Playwright)** | `cd src/e2e; npm run test:e2e` | Yes (`db-test` + Server + Client) | `src/e2e/playwright-report/`, `src/e2e/reports/e2e-results.json` |
+| **System Functional Coverage** | `cd src/e2e; npm run test:e2e:functional-coverage` | After `test:e2e` | `src/e2e/reports/functional-coverage.json` |
+| **Instrumented System Test Coverage** | `cd src/e2e; npm run test:system:coverage` | Yes (`db-test` on `:5433`; auto-starts instrumented backend & frontend) | `coverage/system-server/` |
+
+**First-time Playwright setup (once per machine):**
 ```powershell
-cd src/server
-npm run typecheck
-npm test
-npm run build
+cd src/e2e
+npm install
+npx playwright install chromium
 ```
 
-**Frontend (`src/client`):**
+**Typecheck & Production Builds:**
 ```powershell
-cd src/client
-npm run typecheck
-npm run build
+# Backend
+cd src/server; npm run typecheck; npm run build
+
+# Frontend
+cd src/client; npm run typecheck; npm run build
 ```
 
 ---
 
 ## Demo Accounts & Seed Data
 
-The seed script ([`src/server/prisma/seed.ts`](src/server/prisma/seed.ts)) currently seeds the following records (idempotent upsert by fixed UUIDs):
+The idempotent seed script ([`src/server/prisma/seed.ts`](src/server/prisma/seed.ts)) seeds **4 ready-to-login demo accounts** (with real `bcryptjs` hashes restored on every run) and **9 sample polls** (`a1`–`a9`) covering all 8 categories, voting policies, comments, and moderation/decision states:
 
-| Username | Email | Role | User ID | Password Status |
+| Username | Email | Password | Role | User ID |
 |---|---|---|---|---|
-| `alice` | `alice@example.com` | `USER` | `00000000-0000-4000-8000-000000000001` | Placeholder (`seed-not-a-real-hash`) |
-| `bob` | `bob@example.com` | `USER` | `00000000-0000-4000-8000-000000000002` | Placeholder (`seed-not-a-real-hash`) |
-| `carol` | `carol@example.com` | `USER` | `00000000-0000-4000-8000-000000000003` | Placeholder (`seed-not-a-real-hash`) |
+| `alice` | `alice@example.com` | `Password123!` | `USER` | `00000000-0000-4000-8000-000000000001` |
+| `bob` | `bob@example.com` | `Password123!` | `USER` | `00000000-0000-4000-8000-000000000002` |
+| `carol` | `carol@example.com` | `Password123!` | `USER` | `00000000-0000-4000-8000-000000000003` |
+| `admin` | `admin@pollaris.app` | `Admin123!` | `ADMIN` | `00000000-0000-4000-8000-000000000004` |
 
-- **Seeded sample poll:** `00000000-0000-4000-8000-0000000000a1` — *"Which language should I learn first for a backend job?"* (created by `alice`, category `TECHNOLOGY`, options: `TypeScript`, `Python`, `Java`).
-- **Testing authentication locally:** Because the current `seed.ts` stores a placeholder `passwordHash` rather than a `bcryptjs` hash, either:
-  1. Register a real account directly at `http://localhost:3000/login` (**Register** tab) — recommended for end-to-end testing of UC07, voting, creating polls, and notifications; or
-  2. Generate a short-lived dev JWT for any seeded user ID via `cd src/server && npm run token -- <userId> [USER|ADMIN]`.
+**9 Seeded Sample Polls (`00000000-0000-4000-8000-0000000000a1` … `a9`):**
+- `a1` (`TECHNOLOGY`, `ALWAYS`, Open, by `alice`): *"Which language should I learn first for a backend job?"*
+- `a2` (`TECHNOLOGY`, `ALWAYS`, Open, by `alice`): *"Which laptop should I buy for university?"* (9 threaded comments with nested replies)
+- `a3` (`TRAVEL`, `AFTER_VOTE`, Open, by `bob`): *"Where should our group travel this summer?"*
+- `a4` (`FOOD`, `ALWAYS`, Closed + Final Decision recorded, by `carol`): *"Which restaurant should we choose for the team dinner?"* (decision differs from vote leader)
+- `a5` (`ENTERTAINMENT`, `ALWAYS`, Closed early, awaiting decision, by `bob`): *"Which movie should we watch this weekend?"*
+- `a6` (`SPORTS`, `AFTER_CLOSE`, Open, by `carol`): *"Which sport should beginners start with?"*
+- `a7` (`LIFESTYLE`, `ALWAYS`, Expired past deadline, by `alice`): *"Should I live alone or share an apartment?"*
+- `a8` (`COMMUNITY`, `ALWAYS`, Open, by `bob`): *"Which community activity should we organize next month?"*
+- `a9` (`GENERAL`, `UNLISTED`, Open, by `carol`): *"How should our class celebrate graduation?"* (hidden from public feed; link-only)
 
 ---
 

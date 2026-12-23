@@ -27,3 +27,9 @@ next-env.d.ts
 .env.*
 !.env.example
 !.env.test.example
+
+# Playwright / E2E test artifacts
+playwright-report/
+test-results/
+src/e2e/reports/
+.v8-coverage-system/
