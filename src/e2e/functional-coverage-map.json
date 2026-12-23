@@ -1,0 +1,174 @@
+{
+  "version": "1.0",
+  "thresholdPct": 80,
+  "features": [
+    {
+      "id": "F01",
+      "uc": "UC01",
+      "name": "Public poll discovery feed & unlisted poll privacy",
+      "scenarios": ["UC01-S01"]
+    },
+    {
+      "id": "F02",
+      "uc": "UC01",
+      "name": "Keyword search & empty-state filter recovery",
+      "scenarios": ["UC01-S02", "UC01-S03"]
+    },
+    {
+      "id": "F03",
+      "uc": "UC01",
+      "name": "Topic category filtering & feed sorting (Trending/New/Top)",
+      "scenarios": ["UC01-S04", "UC01-S05"]
+    },
+    {
+      "id": "F04",
+      "uc": "UC01",
+      "name": "Direct poll bookmarking & guest auth prompt",
+      "scenarios": ["UC01-S06", "UC01-S07"]
+    },
+    {
+      "id": "F05",
+      "uc": "UC02",
+      "name": "Create and publish single-choice poll with live preview",
+      "scenarios": ["UC02-S01"]
+    },
+    {
+      "id": "F06",
+      "uc": "UC02",
+      "name": "Poll authoring validation (normalized title, options, deadline BVA)",
+      "scenarios": ["UC02-S02", "UC02-S03", "UC02-S04"]
+    },
+    {
+      "id": "F07",
+      "uc": "UC02",
+      "name": "Browser localStorage draft auto-save, restore, and clear",
+      "scenarios": ["UC02-S05"]
+    },
+    {
+      "id": "F08",
+      "uc": "UC02",
+      "name": "AI Copilot authoring suggestions & unavailable fallback",
+      "scenarios": ["UC02-S06"]
+    },
+    {
+      "id": "F09",
+      "uc": "UC03",
+      "name": "Explore topic browsing & Live Community Opinion sidebar",
+      "scenarios": ["UC03-S01", "UC03-S02"]
+    },
+    {
+      "id": "F10",
+      "uc": "UC03",
+      "name": "AI Decision Summary (Pros/Cons, citations, insufficient/unavailable states)",
+      "scenarios": ["UC03-S03", "UC03-S04"]
+    },
+    {
+      "id": "F11",
+      "uc": "UC03",
+      "name": "Responsive mobile layout (390x844) & Hamburger navigation drawer",
+      "scenarios": ["UC03-S05"]
+    },
+    {
+      "id": "F12",
+      "uc": "UC04",
+      "name": "My Polls personal dashboard (All/Active/Closed/Bookmarked tabs & auth gate)",
+      "scenarios": ["UC04-S01", "UC04-S02", "UC04-S06"]
+    },
+    {
+      "id": "F13",
+      "uc": "UC04",
+      "name": "Edit poll metadata while locking options for vote integrity",
+      "scenarios": ["UC04-S03"]
+    },
+    {
+      "id": "F14",
+      "uc": "UC04",
+      "name": "Close active poll early & permanently delete owned poll",
+      "scenarios": ["UC04-S04", "UC04-S05"]
+    },
+    {
+      "id": "F15",
+      "uc": "UC05",
+      "name": "Event-driven notification generation & Navbar unread bell badge",
+      "scenarios": ["UC05-S01"]
+    },
+    {
+      "id": "F16",
+      "uc": "UC05",
+      "name": "Notification center filtering, mark read/all read, delete & navigation",
+      "scenarios": ["UC05-S02", "UC05-S03", "UC05-S04", "UC05-S05", "UC05-S06"]
+    },
+    {
+      "id": "F17",
+      "uc": "UC06",
+      "name": "Single-choice atomic voting, live chart update & duplicate prevention",
+      "scenarios": ["UC06-S01", "UC06-S02", "UC06-S06"]
+    },
+    {
+      "id": "F18",
+      "uc": "UC06",
+      "name": "Result visibility policies (AFTER_VOTE/AFTER_CLOSE) & closed poll lock",
+      "scenarios": ["UC06-S03", "UC06-S04", "UC06-S05"]
+    },
+    {
+      "id": "F19",
+      "uc": "UC07",
+      "name": "Account registration, duplicate rejection & login error handling",
+      "scenarios": ["UC07-S01", "UC07-S02", "UC07-S03"]
+    },
+    {
+      "id": "F20",
+      "uc": "UC07",
+      "name": "Profile editing, password update & session sign-out",
+      "scenarios": ["UC07-S04", "UC07-S05", "UC07-S06"]
+    },
+    {
+      "id": "F21",
+      "uc": "UC08",
+      "name": "Change vote preserving total voter count & account switch state reset",
+      "scenarios": ["UC08-S01", "UC08-S02", "UC08-S03", "UC08-S04", "UC08-S05"]
+    },
+    {
+      "id": "F22",
+      "uc": "UC09",
+      "name": "Root comments, option tagging & Verified Voter badge",
+      "scenarios": ["UC09-S01", "UC09-S02"]
+    },
+    {
+      "id": "F23",
+      "uc": "UC09",
+      "name": "Nested replies, upvote toggle, profanity filter & soft delete preservation",
+      "scenarios": ["UC09-S03", "UC09-S04", "UC09-S05", "UC09-S06"]
+    },
+    {
+      "id": "F24",
+      "uc": "UC10",
+      "name": "Personal criteria editor (1-6 criteria & 100% weight validation)",
+      "scenarios": ["UC10-S01", "UC10-S02", "UC10-S03"]
+    },
+    {
+      "id": "F25",
+      "uc": "UC10",
+      "name": "Stateless AI criteria ranking, citation chips & graceful degradation",
+      "scenarios": ["UC10-S04", "UC10-S05"]
+    },
+    {
+      "id": "F26",
+      "uc": "UC11",
+      "name": "Record and display creator final decision independently of vote totals",
+      "scenarios": ["UC11-S01", "UC11-S02", "UC11-S03", "UC11-S04", "UC11-S05"]
+    },
+    {
+      "id": "F27",
+      "uc": "UC12",
+      "name": "Content reporting for polls/comments, duplicate 409 check & modal controls",
+      "scenarios": ["UC12-S01", "UC12-S02", "UC12-S03", "UC12-S04", "UC12-S05"]
+    },
+    {
+      "id": "F28",
+      "uc": "UC13",
+      "name": "Admin RBAC moderation queue, filtering & Dismiss/Hide/Remove resolution",
+      "scenarios": ["UC13-S01", "UC13-S02", "UC13-S03", "UC13-S04", "UC13-S05", "UC13-S06"]
+    }
+  ]
+}

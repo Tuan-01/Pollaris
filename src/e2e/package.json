@@ -1,0 +1,18 @@
+{
+  "name": "pollaris-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright automated system and UI tests for Pollaris (UC01-UC13)",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:e2e:functional-coverage": "tsx scripts/calc-functional-coverage.ts",
+    "test:system:coverage": "tsx scripts/run-system-coverage.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.1",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
