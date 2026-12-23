@@ -19,6 +19,7 @@ jest.mock('@google/generative-ai', () => ({
 jest.mock('../src/lib/prisma', () => ({ prisma: {
   poll: { findUnique: jest.fn() }, comment: { findMany: jest.fn() }, vote: { findUnique: jest.fn() },
   aIAnalysis: { findFirst: jest.fn(), create: jest.fn() }, user: { findUnique: jest.fn() },
+  notification: { create: jest.fn().mockResolvedValue({}) },
 } }));
 const db = prisma as unknown as {
   poll: { findUnique: jest.Mock }; comment: { findMany: jest.Mock };

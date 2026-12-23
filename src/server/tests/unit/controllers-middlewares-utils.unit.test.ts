@@ -342,15 +342,19 @@ describe('Controllers, Middlewares, Utils, Schemas & App (Unit)', () => {
     });
 
     it('generateJson parses JSON response and throws when GEMINI_API_KEY is empty', async () => {
-      mockGenerateContent.mockResolvedValueOnce({
-        response: { text: () => JSON.stringify({ ok: true }) },
-      });
-      await expect(generateJson('hello')).resolves.toEqual({ ok: true });
-
       const prevKey = env.GEMINI_API_KEY;
-      (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = '';
-      await expect(generateJson('hello')).rejects.toThrow('AI_UNAVAILABLE');
-      (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = prevKey;
+      try {
+        (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = 'unit-test-gemini-api-key';
+        mockGenerateContent.mockResolvedValueOnce({
+          response: { text: () => JSON.stringify({ ok: true }) },
+        });
+        await expect(generateJson('hello')).resolves.toEqual({ ok: true });
+
+        (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = '';
+        await expect(generateJson('hello')).rejects.toThrow('AI_UNAVAILABLE');
+      } finally {
+        (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = prevKey;
+      }
     });
   });
 
