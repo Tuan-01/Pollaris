@@ -38,42 +38,78 @@ Pollaris is a full-stack community polling and decision-making web application t
 
 ---
 
-## Prerequisites
+## Prerequisites & What to Install (Windows)
 
-- **Node.js** `>= 20` (with `npm`)
-- **Docker** & **Docker Compose** (or a local **PostgreSQL 16** server)
+Before running Pollaris on **Windows 10 / 11**, install the following tools:
+
+| Software | Recommended Version | Purpose | Download / Verify Command |
+|---|---|---|---|
+| **Node.js (with npm)** | `>= 20.x` (LTS `22` or `24` recommended) | Runs Backend API, Frontend Next.js app, and test suites | https://nodejs.org/ → verify: `node -v; npm -v` |
+| **Git for Windows** | Latest | Clone repository & manage branches | https://git-scm.com/download/win → verify: `git --version` |
+| **Docker Desktop for Windows** | Latest (WSL 2 backend enabled) | Runs PostgreSQL 16 dev (`5432`) & test (`5433`) databases automatically | https://www.docker.com/products/docker-desktop/ → verify: `docker --version; docker compose version` |
+| **Modern Web Browser** | Chrome, Edge, or Firefox (latest) | Open and interact with Pollaris UI | Any modern browser |
+| **Google Gemini API Key** *(Optional)* | Free tier from Google AI Studio | Enables live AI Copilot, AI Summary & Criteria Comparison | https://aistudio.google.com/apikey *(leave empty locally — AI degrades gracefully to `UNAVAILABLE`)* |
+
+> **Alternative without Docker:** If you prefer a native Windows PostgreSQL 16 installation instead of Docker, create two databases named `pollaris` and `pollaris_test` with matching credentials in `src/server/.env` and `src/server/.env.test`.
 
 ---
 
-## Local Setup & Running the App
+## Pre-Flight Checklist on Windows (What to Prepare Before Starting)
 
-### 1. Start PostgreSQL databases via Docker Compose
+Complete these quick checks to avoid the most common Windows setup issues:
 
-From the repository root:
+1. **Start Docker Desktop first** and wait until the Docker whale icon in the taskbar shows **Engine running** (green).
+2. **Avoid PostgreSQL Port `5432` Conflict (`P1000` error):**
+   - If you previously installed native PostgreSQL on Windows, it binds to port `5432` and causes `Error: P1000: Authentication failed against database server at localhost` when Prisma tries to reach Docker's PostgreSQL.
+   - Fix: press `Win + R` → type `services.msc` → find `postgresql-x64-*` → right-click → **Stop** (and optionally set Startup type to *Manual*).
+3. **Ensure Required Ports Are Free:**
+   - `3000` — Frontend web app (Next.js)
+   - `4000` — Backend REST API (Express)
+   - `5432` — PostgreSQL dev database (`pollaris`)
+   - `5433` — PostgreSQL throwaway test database (`pollaris_test`)
+4. **Windows PowerShell 5.1 Syntax Note:**
+   - In Windows PowerShell 5.1, separate commands on the same line with `;` (not `&&`), or run one line at a time.
+   - If PowerShell blocks `npm` or `npx` scripts with an execution policy error, run once in PowerShell:
+     ```powershell
+     Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+     ```
+
+---
+
+## Step-by-Step Guide to Run & Open Pollaris on Windows
+
+### 1. Clone the Repository & Open PowerShell in the Project Root
 
 ```powershell
-# PowerShell / Bash
-docker compose up -d
+git clone https://github.com/Tuan-01/Pollaris.git
+cd Pollaris
 ```
 
-This starts two PostgreSQL 16 containers:
-- `db` (dev database `pollaris`) on `localhost:5432`
-- `db-test` (throwaway `tmpfs` test database `pollaris_test`) on `localhost:5433`
+### 2. Start PostgreSQL Databases via Docker Compose
 
-> **Windows note:** Make sure no local Windows PostgreSQL service is already bound to port `5432`; otherwise stop it (`services.msc` → `postgresql-x64-*`) before starting Docker.
+From the repository root (`Pollaris/`):
 
-### 2. Configure Environment Variables
+```powershell
+docker compose up -d
+docker ps
+```
 
-Never commit real `.env`, `.env.test`, or `.env.local` files.
+Confirm both containers are **Up**:
+- `pollaris-db-1` (dev database `pollaris`) on `localhost:5432`
+- `pollaris-db-test-1` (throwaway `tmpfs` test database `pollaris_test`) on `localhost:5433`
 
-**PowerShell:**
+### 3. Configure Environment Variables
+
+Never commit real `.env`, `.env.test`, or `.env.local` files. Copy the example templates once:
+
+**Windows PowerShell:**
 ```powershell
 Copy-Item src/server/.env.example src/server/.env
 Copy-Item src/server/.env.test.example src/server/.env.test
 Copy-Item src/client/.env.example src/client/.env.local
 ```
 
-**Bash:**
+**macOS / Linux / Git Bash:**
 ```bash
 cp src/server/.env.example src/server/.env
 cp src/server/.env.test.example src/server/.env.test
@@ -82,56 +118,100 @@ cp src/client/.env.example src/client/.env.local
 
 Key environment variables:
 - `src/server/.env`:
-  - `DATABASE_URL` — PostgreSQL connection string (default points to `localhost:5432/pollaris`)
+  - `DATABASE_URL` — `postgresql://pollaris:pollaris@localhost:5432/pollaris?schema=public`
   - `JWT_SECRET` — random string, minimum 32 characters
   - `PORT` — default `4000`
   - `CORS_ORIGIN` — default `http://localhost:3000`
   - `GEMINI_API_KEY` — optional (leave `""` locally; AI endpoints degrade gracefully)
   - `GEMINI_MODEL` — default `gemini-1.5-flash`
 - `src/server/.env.test`:
-  - `DATABASE_URL` — must point to a database whose name contains `test` (default `localhost:5433/pollaris_test`)
+  - `DATABASE_URL` — must point to a database whose name contains `test` (default `postgresql://pollaris:pollaris@localhost:5433/pollaris_test?schema=public`)
 - `src/client/.env.local`:
   - `NEXT_PUBLIC_API_URL` — default `http://localhost:4000`
 
-### 3. Install Dependencies
+### 4. Install Dependencies (Backend & Frontend)
 
 ```powershell
 # Backend
 cd src/server
 npm ci
 
-# Frontend (in another terminal or from repo root)
+# Frontend
 cd ../client
 npm ci
+
+# Return to repo root
+cd ../..
 ```
 
-### 4. Run Database Migrations & Seed
+### 5. Run Database Migrations & Seed Demo Data
 
 From `src/server`:
 
 ```powershell
+cd src/server
 npx prisma migrate deploy
 npx prisma generate
 npx prisma db seed
 ```
 
-### 5. Start Backend & Frontend
+Expected seed output: `4` ready-to-login demo accounts (`alice`, `bob`, `carol`, `admin`) and `9` sample polls (`a1`–`a9`).
 
-**Terminal 1 — Backend API (`http://localhost:4000`):**
+### 6. Start Backend & Frontend (2 Separate PowerShell Windows)
+
+Keep **both** terminals running while using the application:
+
+**PowerShell Window 1 — Backend API (`http://localhost:4000`):**
 ```powershell
 cd src/server
 npm run dev
 ```
-Verify health check at `http://localhost:4000/api/health` (`{"status":"ok"}`).
+Wait until you see: `Pollaris API listening on http://localhost:4000`.
 
-**Terminal 2 — Frontend App (`http://localhost:3000`):**
+**PowerShell Window 2 — Frontend Web App (`http://localhost:3000`):**
 ```powershell
 cd src/client
 npm run dev
 ```
-Open `http://localhost:3000` in your browser.
+Wait until you see: `Ready in ...` on `http://localhost:3000`.
 
-### 6. Automated Testing, Testing Agents & Code Coverage (PA5)
+### 7. Open Pollaris in Your Browser
+
+| What to Open | Exact URL | Expected Result |
+|---|---|---|
+| **Pollaris Web Application (Main UI)** | `http://localhost:3000` | Home Discovery Feed with live stats & 8 public polls |
+| **Backend Health Check** | `http://localhost:4000/api/health` | `{"status":"ok"}` |
+| **Admin Moderation Dashboard** | `http://localhost:3000/admin/moderation` | Sign in with `admin@pollaris.app` / `Admin123!` |
+
+> **Important:** Open **`http://localhost:3000`** to use the web app. Visiting `http://localhost:4000` directly returns `{"error":{"code":"ROUTE_NOT_FOUND","message":"Route not found"}}` because port `4000` only serves `/api/*` endpoints.
+
+### 8. Stopping the App Cleanly on Windows
+
+- Press `Ctrl + C` in both PowerShell windows (Backend & Frontend).
+- Stop PostgreSQL containers (keeps saved dev data):
+  ```powershell
+  docker compose stop
+  ```
+- *(Optional)* Completely reset the local dev database volume and re-seed fresh data:
+  ```powershell
+  docker compose down -v
+  docker compose up -d
+  cd src/server
+  npx prisma migrate deploy
+  npx prisma db seed
+  ```
+
+### Common Windows Troubleshooting
+
+| Issue | Cause | Fix |
+|---|---|---|
+| `P1000: Authentication failed against database server at localhost` | Native Windows PostgreSQL service is occupying port `5432` or Docker volume has old credentials | Stop `postgresql-x64-*` in `services.msc`, then run `docker compose down -v; docker compose up -d` |
+| `localhost:4000` shows `ROUTE_NOT_FOUND` | Opened Backend API root instead of Frontend | Open **`http://localhost:3000`** for the UI, or `http://localhost:4000/api/health` to test the API |
+| `EADDRINUSE: address already in use :::3000` or `:::4000` | Another terminal is already running the server | Close the old terminal or terminate the process using the port |
+| `&&` token error in PowerShell | Windows PowerShell 5.1 does not support `&&` | Replace `&&` with `;` or run each command on its own line |
+| `docker: error during connect` / `npipe:////./pipe/docker_engine` | Docker Desktop is not running | Launch **Docker Desktop** from the Start menu and wait for Engine Running |
+
+### 9. Automated Testing, Testing Agents & Code Coverage (PA5)
 
 All automated test suites, testing agents, and coverage reports are runnable with single commands. Unit test coverage and system test coverage are measured and reported separately, with a **≥ 80% statement coverage** gate (and **≥ 80% functional coverage** across all 13 Use Cases).
 
